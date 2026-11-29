@@ -5,7 +5,7 @@
   "publisher": "Nskry 项目",
   "origin": "official",
   "license": "GPL-3.0-or-later",
-  "version": "0.6.0",
+  "version": "0.6.2",
   "date": "2026-11-23",
   "status": "development",
   "source": "https://github.com/GuanT0u/Nskry/tree/master/plugins/nskry-scroll",
@@ -19,7 +19,7 @@
   "max_nskry": null,
   "privacy": "功能在本地运行；用户主动检查更新时会连接更新源。",
   "limitations": "页面变化、滚动过快或重复纹理可能导致拼接失败。",
-  "notes": "开始前选择方向，支持上下或左右手动滚动、自动滚动和实时预览。完成后可在共享图片编辑器裁剪。",
+  "notes": "按默认方向直接开始滚动，首滚前可以调整方向和虚拟光标，支持上下或左右手动滚动、自动滚动和实时预览。虚拟光标可通过预览指定滚动位置，避免真实鼠标悬停在源页面上。完成后可在共享图片编辑器裁剪。",
   "assets": [],
   "catalog": false,
   "update_url": null

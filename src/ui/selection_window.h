@@ -136,7 +136,6 @@ private:
         bool            hovered  = false;
         bool            selected = false;
         int             group = 0;
-        bool            isSeparator = false;
 
         EditorIcon Icon() const {
             if (type == ToolbarItemType::ToggleShapes) return EditorIcon::Shapes;

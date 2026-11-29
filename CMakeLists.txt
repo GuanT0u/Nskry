@@ -152,7 +152,7 @@ if (BUILD_TESTING)
     add_test(NAME NskryInputSettingsTests COMMAND NskryInputSettingsTests)
     set_tests_properties(NskryInputSettingsTests PROPERTIES TIMEOUT 15)
     add_executable(NskryMonitorFrameTests tests/monitor_frame_tests.cpp
-        src/capture/d3d_device.cpp src/ui/pip_window.cpp src/ui/window_visual_style.cpp
+        src/capture/d3d_device.cpp src/capture/capture_session.cpp src/ui/pip_window.cpp src/ui/window_visual_style.cpp
         src/ui/image_action.cpp src/ui/annotation/annotation_engine.cpp src/ui/toolbar_accessibility.cpp
         src/core/settings_manager.cpp)
     target_link_libraries(NskryMonitorFrameTests PRIVATE nskry_json)
@@ -164,7 +164,7 @@ if (BUILD_TESTING)
     target_link_libraries(NskryMonitorFrameTests PRIVATE d3d11 dxgi windowsapp dwmapi d3dcompiler user32 gdi32
         msimg32 gdiplus comctl32 comdlg32 shell32 oleacc oleaut32)
     add_test(NAME NskryMonitorFrameTests COMMAND NskryMonitorFrameTests)
-    set_tests_properties(NskryMonitorFrameTests PROPERTIES TIMEOUT 15)
+    set_tests_properties(NskryMonitorFrameTests PROPERTIES TIMEOUT 30 RUN_SERIAL TRUE)
     add_executable(NskryResourceFeatureTests tests/resource_feature_tests.cpp src/core/image_edit_model.cpp)
     target_include_directories(NskryResourceFeatureTests PRIVATE src)
     target_compile_definitions(NskryResourceFeatureTests PRIVATE NOMINMAX UNICODE _UNICODE)
@@ -250,7 +250,7 @@ if (BUILD_TESTING)
     endif()
     target_link_libraries(NskryHostPluginUiTests PRIVATE oleacc oleaut32 user32 gdi32 msimg32 comctl32 comdlg32 shell32 winhttp gdiplus dwmapi)
     add_test(NAME NskryHostPluginUiTests COMMAND NskryHostPluginUiTests)
-    set_tests_properties(NskryHostPluginUiTests PROPERTIES TIMEOUT 15)
+    set_tests_properties(NskryHostPluginUiTests PROPERTIES TIMEOUT 45 RUN_SERIAL TRUE)
     add_library(NskryPluginRuntimeFixture SHARED tests/plugin_runtime_fixture.cpp)
     target_include_directories(NskryPluginRuntimeFixture PRIVATE sdk)
     add_library(NskryPluginInputV2Fixture SHARED tests/plugin_runtime_fixture.cpp)

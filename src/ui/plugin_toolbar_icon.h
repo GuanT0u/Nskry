@@ -10,7 +10,7 @@ namespace nskry {
 inline void DrawPluginToolbarIcon(HDC dc, const RECT& bounds, const PluginToolbarIcon& icon,
                                   UINT dpi, COLORREF color) {
     using namespace Gdiplus;
-    const int size = ::MulDiv(16, dpi, 96);
+    const int size = ::MulDiv(18, dpi, 96);
     Graphics graphics(dc);
     graphics.SetSmoothingMode(SmoothingModeAntiAlias);
     graphics.TranslateTransform(static_cast<REAL>(bounds.left + (bounds.right - bounds.left - size) / 2),

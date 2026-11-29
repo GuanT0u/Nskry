@@ -68,6 +68,8 @@ private:
     UserSettings ReadSettingsDraft(bool commit = false) const;
     void RefreshDirtyState();
     void ApplyUiFont();
+    void PaintBackground(HDC dc) const;
+    void PaintTab(const DRAWITEMSTRUCT &item) const;
     void ScrollSettings(int bar, int request);
     void ToggleSelectedPlugin();
     void UninstallSelectedPlugin();
@@ -102,7 +104,7 @@ private:
     HWND m_aboutText{};
     HWND m_apply{}, m_footer{}, m_dirty{};
     bool m_hasDraft{};
-    HFONT m_font{};
+    HFONT m_font{}, m_headingFont{};
     DesktopPalette m_palette = GetDesktopPalette();
     int m_scrollX{}, m_scrollY{};
     std::vector<std::pair<HWND, RECT>> m_controlBounds;
@@ -116,7 +118,7 @@ private:
     unsigned m_updateGeneration=0;
     bool m_pluginRestartPending = false;
     std::vector<SettingsPluginItem> m_plugins;
-    std::vector<HWND> m_generalDecor, m_hotkeyDecor;
+    std::vector<HWND> m_generalDecor, m_hotkeyDecor, m_generalHeadings, m_pluginHeadings;
     static inline std::once_flag s_classOnce;
 };
 

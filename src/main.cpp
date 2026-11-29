@@ -20,6 +20,7 @@
 #include "core/settings_manager.h"
 #include "core/single_instance.h"
 #include "core/monitor_visibility_controller.h"
+#include <utility>
 
 // GDI+ for PNG saving (needs min/max workaround with NOMINMAX)
 #include <algorithm>
@@ -698,7 +699,8 @@ static void OnSelectionComplete(nskry::SelectionAction action, nskry::SelectionR
         if (result.bitmap) ::DeleteObject(result.bitmap);
         if (result.targetHwnd)
             StartPiP(result.targetHwnd, result.crop, result.screenRegion, std::move(result.annotationEngine));
-        else ShowPluginNotification(L"Select a region inside a window to start monitoring.",3000);
+        else ShowPluginNotification(nskry::UiText(L"Select a region inside a window to start monitoring.",
+                                                  L"请在一个窗口内框选要监控的区域。"), 3000);
         break;
 
     case nskry::SelectionAction::Plugin:
@@ -787,14 +789,23 @@ static void StartPiP(HWND targetHwnd, nskry::CropRegion crop, RECT screenRegion,
             });
         g_capture->SetClosedCallback([generation] { ::PostMessageW(g_mainHwnd, WM_CLEANUP, generation, 0); });
 
-        g_capture->Start();
+        // RenderFrame skips invisible windows. Show the monitor before the
+        // first frame can arrive, including for sources that rarely repaint.
+        g_pip->SetCaptureStatus(nskry::UiText(L"Waiting for the source window…", L"正在等待来源窗口的画面…"), true);
         g_pip->Show();
         g_pip->SetVisualSettings(nskry::SettingsManager::Instance().GetUserSettings().visuals);
+        g_capture->Start();
         g_monitorVisibility = std::make_unique<nskry::MonitorVisibilityController>(targetHwnd, g_pip->Hwnd(),
             [] { return g_pip && g_pip->IsProtectedInteraction(); },
-            [targetHwnd, crop, generation](bool hidden, bool paused, bool release) {
+            [targetHwnd, crop, generation, explainedHide = false](bool hidden, bool paused, bool release) mutable {
                 if (!g_pip) return;
                 if (release) { g_capture.reset(); return; }
+                // A resumed session can publish a frame immediately as well.
+                g_pip->SetAutoHidden(hidden);
+                if (hidden && !std::exchange(explainedHide, true))
+                    ShowPluginNotification(nskry::UiText(
+                        L"Monitor hidden while its source has focus. Switch windows to show it.",
+                        L"监控已自动隐藏。切换到其他窗口后会重新显示。"), 4000);
                 if (!paused && !g_capture) {
                     g_pip->SetCaptureStatus(nskry::UiText(L"Waiting for a fresh live frame...", L"正在等待画面更新…"), true);
                     try {
@@ -810,7 +821,6 @@ static void StartPiP(HWND targetHwnd, nskry::CropRegion crop, RECT screenRegion,
                     }
                 }
                 if (g_capture) g_capture->SetProcessingEnabled(!paused);
-                g_pip->SetAutoHidden(hidden);
             }, [generation] { ::PostMessageW(g_mainHwnd, WM_CLEANUP, generation, 0); });
         g_pip->SetVisibilityServices([] { if (g_monitorVisibility) g_monitorVisibility->Refresh(); },
             [] { return g_monitorVisibility ? g_monitorVisibility->Override() : nskry::MonitorHideOverride::FollowGlobal; },

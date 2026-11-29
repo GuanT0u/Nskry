@@ -150,7 +150,13 @@ int wmain(int argc, wchar_t **argv) {
         MAKELANGID(LANG_ENGLISH, SUBLANG_ENGLISH_US), NSKRY_UI_THEME_LIGHT};
     if (setUi) setUi(&preferences);
     bool ok = setUi && settings && shutdown && settings(nullptr);
+    const bool timedOffline = argc == 3 && !onlineCandidate;
+    auto phaseStarted = GetTickCount64();
     auto checkpoint = [&](const char *name) {
+        const auto now = GetTickCount64();
+        if (timedOffline)
+            std::cerr << name << ": " << now - phaseStarted << " ms\n";
+        phaseStarted = now;
         if (!ok)
             std::cerr << "Failed checkpoint: " << name << '\n';
     };
@@ -267,9 +273,7 @@ int wmain(int argc, wchar_t **argv) {
             wchar_t translated[2048]{};
             GetWindowTextW(GetDlgItem(window, 11), translated, 2048);
             ok = translated[0] && ok;
-            std::wcout << L"Offline result: " << translated << L'\n';
-            GetWindowTextW(GetDlgItem(window, 14), translated, 2048);
-            std::wcout << L"Status: " << translated << L'\n';
+            checkpoint("real offline short text");
             std::wstring paragraph;
             for (int i = 0; i < 35; ++i)
                 paragraph += L"Save the screenshot to the clipboard. Keep the application open. ";
@@ -280,7 +284,6 @@ int wmain(int argc, wchar_t **argv) {
             wchar_t status[512]{};
             GetWindowTextW(GetDlgItem(window, 14), status, 512);
             ok = wcsstr(status, L"bounded parts") && ok;
-            std::wcout << L"Long paragraph status: " << status << L'\n';
             checkpoint("real long paragraph");
         }
         // Independent screenshot OCR path: only this test's synthetic bitmap.
@@ -298,14 +301,12 @@ int wmain(int argc, wchar_t **argv) {
         ok = execute && Pump([&] { return IsWindowEnabled(GetDlgItem(window, 1)); }) && ok;
         wchar_t recognized[2048]{};
         GetWindowTextW(GetDlgItem(window, 10), recognized, 2048);
-        std::wcout << L"Synthetic screenshot OCR: " << recognized << L'\n';
         ok = wcsstr(recognized, L"world") != nullptr && ok;
         checkpoint("screenshot OCR");
         if (argc >= 3) {
             wchar_t automatic[2048]{};
             GetWindowTextW(GetDlgItem(window, 11), automatic, 2048);
             ok = automatic[0] && SendMessageW(GetDlgItem(window, 13), CB_GETCURSEL, 0, 0) == 0 && ok;
-            std::wcout << L"Screenshot automatically translated: " << automatic << L'\n';
             // OCR handoff accepts a copied, length-delimited source, detects zh→en,
             // and starts immediately, without clicking the Translate button.
             std::wstring chinese = L"请不要关闭应用程序。";
@@ -319,7 +320,7 @@ int wmain(int argc, wchar_t **argv) {
             ok = Pump([&] { return IsWindowEnabled(GetDlgItem(window, 1)); }) && ok;
             GetWindowTextW(GetDlgItem(window, 11), automatic, 2048);
             ok = automatic[0] && wcsstr(automatic, L"close") && ok;
-            std::wcout << L"Chinese handoff automatically translated: " << automatic << L'\n';
+            checkpoint("real offline Chinese handoff");
         }
         if (liveFree) {
             allowPublicUpload = true;

@@ -3,6 +3,7 @@
 #include "ui/precision_loupe.h"
 #include "ui/interaction_visuals.h"
 #include "ui/toolbar_layout.h"
+#include "ui/rounded_panel.h"
 #include "ui/plugin_toolbar_icon.h"
 #include "ui/ui_preferences.h"
 #include <windowsx.h>
@@ -138,7 +139,7 @@ LRESULT SelectionWindow::HandleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
             return 0;
         LONG child = 0;
         for (size_t i = 0; i < m_toolbarItems.size(); ++i) {
-            if (m_toolbarItems[i].isSeparator || ++child != lp)
+            if (++child != lp)
                 continue;
             if (msg == ToolbarAccessibility::InvokeMessage)
                 ActivateToolbarItem(m_toolbarItems[i]);
@@ -271,7 +272,7 @@ SelectionWindow::HitZone SelectionWindow::HitTest(int x, int y) {
 
     // 1. Toolbar items
     for (const auto& item : m_toolbarItems) {
-        if (!item.isSeparator && ::PtInRect(&item.rect, pt)) return HitZone::Toolbar;
+        if (::PtInRect(&item.rect, pt)) return HitZone::Toolbar;
     }
 
     // 2. If annotation tool is active, inside area is canvas for drawing
@@ -371,7 +372,6 @@ void SelectionWindow::OnMouseMove(int x, int y) {
     else if (m_state == State::Selected) {
         bool needRepaint = false;
         for (auto& item : m_toolbarItems) {
-            if (item.isSeparator) continue;
             POINT pt{ x, y };
             bool inside = ::PtInRect(&item.rect, pt);
             if (inside != item.hovered) {
@@ -459,7 +459,6 @@ void SelectionWindow::OnLButtonDown(int x, int y) {
 
         // 1. Check toolbar click
         for (const auto& item : m_toolbarItems) {
-            if (item.isSeparator) continue;
             if (::PtInRect(&item.rect, pt)) {
                 ActivateToolbarItem(item);
                 return;
@@ -686,9 +685,7 @@ bool SelectionWindow::HandleToolbarKey(WPARAM key) {
         const int count = static_cast<int>(m_toolbarItems.size());
         if (m_toolbarFocus < 0)
             m_toolbarFocus = step > 0 ? count - 1 : 0;
-        do {
-            m_toolbarFocus = (m_toolbarFocus + step + count) % count;
-        } while (m_toolbarItems[m_toolbarFocus].isSeparator);
+        m_toolbarFocus = (m_toolbarFocus + step + count) % count;
         NotifyToolbarFocus();
         ::InvalidateRect(m_hwnd, nullptr, FALSE);
         return true;
@@ -774,17 +771,17 @@ void SelectionWindow::BuildToolbar(RECT selRect) {
         item.label = chinese ? zh : en;
         add(std::move(item), priority);
     };
-    command(ToolbarItemType::Undo, SelectionAction::Cancel, 1, 3, L"Undo", L"撤销");
-    command(ToolbarItemType::Redo, SelectionAction::Cancel, 1, 3, L"Redo", L"重做");
-    command(ToolbarItemType::Action, SelectionAction::Cancel, 2, 0, L"Cancel capture", L"取消截图");
-    command(ToolbarItemType::Action, SelectionAction::Copy, 2, 0, L"Copy image", L"复制图片");
-    command(ToolbarItemType::Action, SelectionAction::Save, 2, 1, L"Save", L"保存");
-    command(ToolbarItemType::Action, SelectionAction::Edit, 2, 1, L"Edit", L"编辑");
-    command(ToolbarItemType::Action, SelectionAction::Pin, 2, 3, L"Pin", L"固定");
-    command(ToolbarItemType::Action, SelectionAction::PiP, 2, 3, L"Picture in picture", L"画中画");
+    command(ToolbarItemType::Undo, SelectionAction::Cancel, 0, 3, L"Undo", L"撤销");
+    command(ToolbarItemType::Redo, SelectionAction::Cancel, 0, 3, L"Redo", L"重做");
+    command(ToolbarItemType::Action, SelectionAction::Cancel, 1, 0, L"Cancel capture", L"取消截图");
+    command(ToolbarItemType::Action, SelectionAction::Copy, 1, 0, L"Copy image", L"复制图片");
+    command(ToolbarItemType::Action, SelectionAction::Save, 1, 1, L"Save", L"保存");
+    command(ToolbarItemType::Action, SelectionAction::Edit, 1, 1, L"Edit", L"编辑");
+    command(ToolbarItemType::Action, SelectionAction::Pin, 1, 3, L"Pin", L"固定");
+    command(ToolbarItemType::Action, SelectionAction::PiP, 1, 3, L"Picture in picture", L"画中画");
     for (const auto &action : m_pluginActions) {
         ToolbarItem item;
-        item.group = 3;
+        item.group = 2;
         item.type = ToolbarItemType::PluginAction;
         item.label = action.label;
         item.pluginId = action.id;
@@ -795,6 +792,7 @@ void SelectionWindow::BuildToolbar(RECT selRect) {
 
     ToolbarItem more;
     more.type = ToolbarItemType::More;
+    more.group = 2;
     more.label = chinese ? L"更多" : L"More";
     const int gap = dip(4), moreWidth = measure(more.label);
     const int available = viewport.right - viewport.left - 2 * gap;
@@ -803,20 +801,14 @@ void SelectionWindow::BuildToolbar(RECT selRect) {
         ::ReleaseDC(m_hwnd, dc);
     }
     const auto total = [&] {
-        int width = -gap, group = -1;
-        for (const auto &entry : items) {
-            if (!entry.visible)
-                continue;
-            if (group >= 0 && group != entry.item.group)
-                width += 2 * gap;
-            width += entry.width + gap;
-            group = entry.item.group;
-        }
+        int width = 0;
+        for (const auto &entry : items)
+            if (entry.visible) width += entry.width;
         return width;
     };
     if (total() > available) {
-        for (int priority = 4; priority >= 1 && total() + gap + moreWidth > available; --priority)
-            for (auto it = items.rbegin(); it != items.rend() && total() + gap + moreWidth > available; ++it)
+        for (int priority = 4; priority >= 1 && total() + moreWidth > available; --priority)
+            for (auto it = items.rbegin(); it != items.rend() && total() + moreWidth > available; ++it)
                 if (it->priority == priority)
                     it->visible = false;
     }
@@ -825,18 +817,11 @@ void SelectionWindow::BuildToolbar(RECT selRect) {
         m_toolbarItems.push_back(std::move(item));
         widths.push_back(width);
     };
-    int group = -1;
     for (auto &entry : items) {
         if (!entry.visible) {
             m_overflowItems.push_back(std::move(entry.item));
             continue;
         }
-        if (group >= 0 && group != entry.item.group) {
-            ToolbarItem divider;
-            divider.isSeparator = true;
-            place(divider, gap);
-        }
-        group = entry.item.group;
         place(std::move(entry.item), entry.width);
     }
     if (!m_overflowItems.empty())
@@ -887,7 +872,7 @@ void SelectionWindow::BuildToolbar(RECT selRect) {
         m_toolbarItems[i].rect = layout[i];
     if (restoreFocus) {
         const auto match = std::find_if(m_toolbarItems.begin(), m_toolbarItems.end(), [&](const ToolbarItem &item) {
-            return !item.isSeparator && item.type == focused.type && item.action == focused.action &&
+            return item.type == focused.type && item.action == focused.action &&
                    (item.type == ToolbarItemType::ShapeMenu || item.tool == focused.tool) && item.pluginId == focused.pluginId &&
                    item.pluginActionId == focused.pluginActionId && item.widthVal == focused.widthVal &&
                    item.color == focused.color;
@@ -907,7 +892,6 @@ void SelectionWindow::UpdateAccessibleToolbar() {
     std::vector<ToolbarAccessibility::Item> items;
     if (m_state == State::Selected) {
         for (const auto &item : m_toolbarItems) {
-            if (item.isSeparator) continue;
             std::wstring name = item.label;
             if (item.type == ToolbarItemType::WidthChoice)
                 name = UiText(L"Stroke width · ", L"线宽 · ") + name + L" px";
@@ -927,16 +911,40 @@ void SelectionWindow::UpdateAccessibleToolbar() {
 }
 
 void SelectionWindow::NotifyToolbarFocus() {
-    LONG child = 0;
-    for (int i = 0; i <= m_toolbarFocus; ++i)
-        if (!m_toolbarItems[i].isSeparator) ++child;
-    m_accessibleToolbar.Focus(m_hwnd, child);
+    m_accessibleToolbar.Focus(m_hwnd, m_toolbarFocus + 1);
 }
 
 void SelectionWindow::DrawToolbar(HDC hdc) {
     ::SetBkMode(hdc, TRANSPARENT);
 
     const auto &palette = m_toolbarPalette;
+    const int inset = ::MulDiv(3, m_toolbarDpi, 96);
+    const int radius = ::MulDiv(10, m_toolbarDpi, 96);
+    {
+        Gdiplus::Graphics surface(hdc);
+        surface.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+        for (size_t start = 0; start < m_toolbarItems.size();) {
+            const auto &first = m_toolbarItems[start];
+            RECT bar = first.rect;
+            size_t end = start + 1;
+            while (end < m_toolbarItems.size() && m_toolbarItems[end].group == first.group &&
+                   m_toolbarItems[end].rect.top == bar.top) {
+                bar.right = m_toolbarItems[end].rect.right;
+                ++end;
+            }
+            PaintRoundedPanel(surface, bar, radius, palette.panel, palette.border);
+            start = end;
+        }
+        for (const auto &item : m_toolbarItems) {
+            const bool primary = item.type == ToolbarItemType::Action && item.action == SelectionAction::Copy;
+            if (primary || item.hovered || item.selected) {
+                RECT face = item.rect;
+                ::InflateRect(&face, -inset, -inset);
+                PaintRoundedPanel(surface, face, radius - inset, primary ? palette.accent : palette.hover,
+                                  item.selected ? palette.accent : (primary ? palette.accent : palette.hover));
+            }
+        }
+    }
     for (const auto& item : m_toolbarItems) {
         const auto drawFocus = [&] {
             if (m_toolbarFocus >= 0 && &item == &m_toolbarItems[m_toolbarFocus]) {
@@ -945,25 +953,7 @@ void SelectionWindow::DrawToolbar(HDC hdc) {
                 ::DrawFocusRect(hdc, &focus);
             }
         };
-        if (item.isSeparator) {
-            // Separator vertical line
-            int midX = (item.rect.left + item.rect.right) / 2;
-            HPEN sepPen = ::CreatePen(PS_SOLID, 1, palette.border);
-            HGDIOBJ oldPen = ::SelectObject(hdc, sepPen);
-            ::MoveToEx(hdc, midX, item.rect.top + 4, nullptr);
-            ::LineTo(hdc, midX, item.rect.bottom - 4);
-            ::SelectObject(hdc, oldPen);
-            ::DeleteObject(sepPen);
-            continue;
-        }
-
         if (item.type == ToolbarItemType::ColorChoice) {
-            // Palette color circle/swatch
-            COLORREF bg = item.hovered ? palette.hover : palette.panel;
-            HBRUSH bgBrush = ::CreateSolidBrush(bg);
-            ::FillRect(hdc, &item.rect, bgBrush);
-            ::DeleteObject(bgBrush);
-
             // Color circle inside
             int cx = (item.rect.left + item.rect.right) / 2;
             int cy = (item.rect.top + item.rect.bottom) / 2;
@@ -995,16 +985,6 @@ void SelectionWindow::DrawToolbar(HDC hdc) {
         }
 
         const bool primary = item.type == ToolbarItemType::Action && item.action == SelectionAction::Copy;
-        const COLORREF bgColor = primary ? palette.accent : (item.hovered ? palette.hover : palette.panel);
-
-        HBRUSH bgBrush = ::CreateSolidBrush(bgColor);
-        ::FillRect(hdc, &item.rect, bgBrush);
-        ::DeleteObject(bgBrush);
-
-        HBRUSH borderBrush = ::CreateSolidBrush(item.selected || item.hovered ? palette.accent : palette.border);
-        ::FrameRect(hdc, &item.rect, borderBrush);
-        ::DeleteObject(borderBrush);
-
         if (!item.label.empty()) {
             HFONT oldFont = static_cast<HFONT>(::SelectObject(hdc, m_font));
 

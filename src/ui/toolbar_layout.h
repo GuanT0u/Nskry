@@ -19,8 +19,8 @@ inline std::vector<RECT> LayoutSelectionToolbar(const std::vector<int> &widths, 
             y += row + gap;
         }
         result.push_back({x, y, x + width, y + row});
-        x += width + gap;
-        used = std::max(used, x - gap);
+        x += width;
+        used = std::max(used, x);
     }
     const int height = result.empty() ? 0 : y + row;
     const int left = std::clamp((selection.left + selection.right - used) / 2, viewport.left + inset,

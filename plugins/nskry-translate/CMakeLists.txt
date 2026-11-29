@@ -76,7 +76,9 @@ if(BUILD_TESTING)
     if(NSKRY_TRANSLATE_TEST_MODELS)
         add_test(NAME NskryTranslationOfflineTests COMMAND NskryTranslationPluginTests
             $<TARGET_FILE:nskry_translate> "${NSKRY_TRANSLATE_TEST_MODELS}")
-        set_tests_properties(NskryTranslationOfflineTests PROPERTIES TIMEOUT 30 RUN_SERIAL TRUE)
+        # This scenario runs several sequential cold workers, including a
+        # paragraph with its own 25 s assertion. Bound the suite separately.
+        set_tests_properties(NskryTranslationOfflineTests PROPERTIES TIMEOUT 120 RUN_SERIAL TRUE)
         add_executable(NskryOcrTranslationIntegrationTests "${CMAKE_SOURCE_DIR}/tests/ocr_translation_integration_tests.cpp")
         target_link_libraries(NskryOcrTranslationIntegrationTests PRIVATE nskry_plugin_runtime)
         target_include_directories(NskryOcrTranslationIntegrationTests PRIVATE "${CMAKE_SOURCE_DIR}" "${CMAKE_SOURCE_DIR}/src" "${CMAKE_SOURCE_DIR}/sdk")

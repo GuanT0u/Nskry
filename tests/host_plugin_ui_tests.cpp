@@ -186,6 +186,24 @@ struct SelectionWindowTestAccess {
         return cancelled;
     }
 
+    static bool VerifyConnectedGroups() {
+        SelectionWindow window([](SelectionAction, SelectionResult) {}, {{L"org.test", L"Plugin"}});
+        window.m_windows.clear();
+        window.OnLButtonDown(30, 40);
+        window.OnLButtonUp(240, 180);
+        const auto &items = window.m_toolbarItems;
+        int previousGroup = -1;
+        for (size_t i = 0; i < items.size(); ++i) {
+            const auto &item = items[i];
+            if (item.group < previousGroup || item.group > previousGroup + 1)
+                return false;
+            previousGroup = item.group;
+            if (i && item.rect.top == items[i - 1].rect.top && item.rect.left != items[i - 1].rect.right)
+                return false;
+        }
+        return previousGroup == 2;
+    }
+
     static bool VerifyDoubleClickText() {
         SelectionWindow window([](SelectionAction, SelectionResult) {});
         window.m_windows.clear();
@@ -538,6 +556,7 @@ int wmain() {
     ok &= Expect(SelectionWindowTestAccess::VerifyOverflow(), "selection overflow preserves copy, plugin order and keyboard activation");
     ok &= Expect(SelectionWindowTestAccess::VerifyCancelIcon(), "close icon to the left of copy cancels without capturing");
     ok &= Expect(SettingsWindowTestAccess::VerifyPluginRestart(), "restart dialog routes both buttons and only restarts on request");
+    ok &= Expect(SelectionWindowTestAccess::VerifyConnectedGroups(), "toolbar groups touch without a layout gap");
     ok &= Expect(SelectionWindowTestAccess::Verify(), "desktop drag, reverse drag, release endpoint, empty click and window snap");
     ok &= Expect(MonitorControllerTestAccess::Verify(), "event controller focus/menu/override/release/resume/source destruction");
     waitingUpdate.Cancel();waitingUpdate.Shutdown();
