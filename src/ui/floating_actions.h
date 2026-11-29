@@ -1,6 +1,8 @@
 #pragma once
 #include <algorithm>
 #include <windows.h>
+#include "ui/editor_icons.h"
+#include "ui/ui_preferences.h"
 
 namespace nskry {
 inline bool LayoutFloatingActions(HWND parent, const HWND (&buttons)[4], bool hasImageActions) {
@@ -21,6 +23,26 @@ inline bool LayoutFloatingActions(HWND parent, const HWND (&buttons)[4], bool ha
             ::SetWindowPos(buttons[index], HWND_TOP, x, margin, size, size, SWP_NOACTIVATE);
         x += size + gap;
     }
+    return true;
+}
+
+inline bool PaintFloatingAction(const DRAWITEMSTRUCT& item, const HWND (&buttons)[4], const DesktopPalette& palette) {
+    const auto match = std::find(std::begin(buttons), std::end(buttons), item.hwndItem);
+    if (!item.hwndItem || match == std::end(buttons)) return false;
+    constexpr EditorIcon icons[] = {EditorIcon::Edit, EditorIcon::More, EditorIcon::Minimize, EditorIcon::Close};
+    const UINT dpi = ::GetDpiForWindow(item.hwndItem);
+    const bool pressed = item.itemState & ODS_SELECTED;
+    const auto fill = pressed ? palette.accent : palette.panel;
+    ::SetDCBrushColor(item.hDC, palette.window);
+    ::FillRect(item.hDC, &item.rcItem, static_cast<HBRUSH>(::GetStockObject(DC_BRUSH)));
+    {
+        Gdiplus::Graphics surface(item.hDC);
+        surface.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+        PaintRoundedPanel(surface, item.rcItem, ::MulDiv(desktop_style::ControlRadius, dpi ? dpi : 96, 96),
+                          fill, pressed ? palette.accent : palette.border);
+    }
+    DrawCenteredEditorIcon(item.hDC, item.rcItem, icons[match - std::begin(buttons)], dpi ? dpi : 96,
+                           pressed ? palette.onAccent : palette.text);
     return true;
 }
 

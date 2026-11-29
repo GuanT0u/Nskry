@@ -4,6 +4,7 @@
 #include "ui/ui_preferences.h"
 #include "ui/interaction_visuals.h"
 #include "ui/pip_window.h"
+#include "ui/annotation_toolbar_paint.h"
 #include "ui/toolbar_layout.h"
 #include <algorithm>
 #include <d3dcompiler.h>
@@ -472,6 +473,11 @@ LRESULT CALLBACK PipWindow::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 
 LRESULT PipWindow::HandleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
+    case WM_DRAWITEM:
+        if (lp && PaintFloatingAction(*reinterpret_cast<const DRAWITEMSTRUCT*>(lp), m_quickButtons, m_palette))
+            return TRUE;
+        break;
+
     case WM_GETOBJECT:
         if (m_isEditing && static_cast<LONG>(lp) == OBJID_CLIENT)
             return m_toolbarInput.GetObject(hwnd, wp, lp);
@@ -929,15 +935,16 @@ void PipWindow::CreateQuickActions(HWND parent) {
     m_quickFont = ::CreateFontW(-::MulDiv(16, ::GetDpiForWindow(parent), 96), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
         DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
         CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
-    const wchar_t* labels[] = { L"\x270E", L"\x2026", L"\x2212", L"\x00D7" };
+    const wchar_t* labels[] = {UiText(L"Edit", L"编辑"), UiText(L"Image actions", L"图片操作"),
+                               UiText(L"Minimize", L"最小化"), UiText(L"Close", L"关闭")};
     const int ids[] = { kPipQuickEditId, kPipQuickImageActionId, kPipQuickMinimizeId, kPipQuickCloseId };
     for (size_t index = 0; index < 4; ++index) {
         m_quickButtons[index] = ::CreateWindowExW(WS_EX_LAYERED, L"BUTTON", labels[index],
-            WS_CHILD | BS_PUSHBUTTON, 0, 0, 16, 14, parent,
+            WS_CHILD | BS_OWNERDRAW, 0, 0, 16, 14, parent,
             reinterpret_cast<HMENU>(static_cast<INT_PTR>(ids[index])), ::GetModuleHandleW(nullptr), nullptr);
         if (!m_quickButtons[index])
             m_quickButtons[index] = ::CreateWindowExW(0, L"BUTTON", labels[index],
-                WS_CHILD | BS_PUSHBUTTON, 0, 0, 16, 14, parent,
+                WS_CHILD | BS_OWNERDRAW, 0, 0, 16, 14, parent,
                 reinterpret_cast<HMENU>(static_cast<INT_PTR>(ids[index])), ::GetModuleHandleW(nullptr), nullptr);
         if (m_quickButtons[index]) {
             if ((::GetWindowLongPtrW(m_quickButtons[index], GWL_EXSTYLE) & WS_EX_LAYERED) != 0 &&
@@ -1376,93 +1383,11 @@ void PipWindow::BuildToolbar(int clientW, int clientH) {
 }
 
 void PipWindow::DrawToolbar(HDC hdc, int clientW, int clientH) {
-    const auto &palette = m_palette;
-    const UINT windowDpi = ::GetDpiForWindow(m_hwnd);
-    const UINT dpi = windowDpi ? windowDpi : 96;
-    // 1. Draw Toolbar background container
-    RECT bgRect = { 0, 0, clientW, clientH };
-    HBRUSH bgBrush = ::CreateSolidBrush(palette.window);
-    ::FillRect(hdc, &bgRect, bgBrush);
-    ::DeleteObject(bgBrush);
-
-    HBRUSH borderBrush = ::CreateSolidBrush(palette.hover);
-    ::FrameRect(hdc, &bgRect, borderBrush);
-    ::DeleteObject(borderBrush);
-
-    ::SetBkMode(hdc, TRANSPARENT);
-
-    // 2. Draw Items
-    for (const auto& item : m_toolbarItems) {
-        if (item.IsSeparator()) {
-            int midX = (item.rect.left + item.rect.right) / 2;
-            HPEN sepPen = ::CreatePen(PS_SOLID, 1, palette.border);
-            HGDIOBJ oldPen = ::SelectObject(hdc, sepPen);
-            ::MoveToEx(hdc, midX, item.rect.top + 3, nullptr);
-            ::LineTo(hdc, midX, item.rect.bottom - 3);
-            ::SelectObject(hdc, oldPen);
-            ::DeleteObject(sepPen);
-            continue;
-        }
-
-        if (item.action == AnnotationAction::Color) {
-            COLORREF cbg = item.hovered ? palette.hover : palette.panel;
-            HBRUSH cbgBrush = ::CreateSolidBrush(cbg);
-            ::FillRect(hdc, &item.rect, cbgBrush);
-            ::DeleteObject(cbgBrush);
-
-            int cx = (item.rect.left + item.rect.right) / 2;
-            int cy = (item.rect.top + item.rect.bottom) / 2;
-            int r = 6;
-
-            HBRUSH colBrush = ::CreateSolidBrush(item.color);
-            HPEN borderPen = ::CreatePen(PS_SOLID, 1, item.selected ? palette.accent : palette.border);
-            HGDIOBJ oldBrush = ::SelectObject(hdc, colBrush);
-            HGDIOBJ oldPen   = ::SelectObject(hdc, borderPen);
-
-            ::Ellipse(hdc, cx - r, cy - r, cx + r, cy + r);
-
-            if (item.selected) {
-                HPEN ringPen = ::CreatePen(PS_SOLID, 2, palette.accent);
-                ::SelectObject(hdc, ringPen);
-                ::SelectObject(hdc, ::GetStockObject(NULL_BRUSH));
-                ::Ellipse(hdc, cx - r - 2, cy - r - 2, cx + r + 3, cy + r + 3);
-                ::SelectObject(hdc, borderPen);
-                ::DeleteObject(ringPen);
-            }
-
-            ::SelectObject(hdc, oldBrush);
-            ::SelectObject(hdc, oldPen);
-            ::DeleteObject(colBrush);
-            ::DeleteObject(borderPen);
-            continue;
-        }
-
-        const bool primary = item.action == AnnotationAction::Done;
-        const auto btnBg = item.selected || primary ? palette.accent : (item.hovered ? palette.hover : palette.panel);
-
-        HBRUSH itemBgBrush = ::CreateSolidBrush(btnBg);
-        ::FillRect(hdc, &item.rect, itemBgBrush);
-        ::DeleteObject(itemBgBrush);
-
-        HBRUSH itemBorderBrush = ::CreateSolidBrush(item.selected ? palette.accent : palette.border);
-        ::FrameRect(hdc, &item.rect, itemBorderBrush);
-        ::DeleteObject(itemBorderBrush);
-
-        if (item.label) {
-            HFONT oldFont = static_cast<HFONT>(::SelectObject(hdc, m_font));
-            const auto foreground = item.selected || primary ? palette.onAccent : palette.text;
-            if (item.Icon() != EditorIcon::None)
-                DrawCenteredEditorIcon(hdc, item.rect, item.Icon(), dpi, foreground, item.action == AnnotationAction::ShapeMenu);
-            else if (item.action == AnnotationAction::MosaicStrength)
-                MosaicStrengthSlider::DrawLabel(hdc, item.rect, dpi, foreground);
-            else {
-                RECT bounds = item.rect;
-                ::SetTextColor(hdc, foreground);
-                ::DrawTextW(hdc, item.label, -1, &bounds, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-            }
-            ::SelectObject(hdc, oldFont);
-        }
-    }
+    RECT bounds{0, 0, clientW, clientH};
+    ::SetDCBrushColor(hdc, m_palette.window);
+    ::FillRect(hdc, &bounds, static_cast<HBRUSH>(::GetStockObject(DC_BRUSH)));
+    const UINT dpi = ::GetDpiForWindow(m_hwnd);
+    PaintAnnotationToolbar(hdc, m_toolbarItems, m_font, dpi ? dpi : 96, m_palette);
     m_toolbarInput.DrawFocus(hdc);
 }
 

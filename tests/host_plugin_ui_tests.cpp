@@ -9,6 +9,7 @@
 #include "ui/pin_window.h"
 #include "ui/window_visual_style.h"
 #include "ui/toolbar_layout.h"
+#include "ui/plugin_toolbar_icon.h"
 #include "core/monitor_visibility_controller.h"
 #include "ui/interaction_visuals.h"
 #include "core/json.h"
@@ -556,6 +557,39 @@ int wmain() {
     ok &= Expect(SelectionWindowTestAccess::VerifyOverflow(), "selection overflow preserves copy, plugin order and keyboard activation");
     ok &= Expect(SelectionWindowTestAccess::VerifyCancelIcon(), "close icon to the left of copy cancels without capturing");
     ok &= Expect(SettingsWindowTestAccess::VerifyPluginRestart(), "restart dialog routes both buttons and only restarts on request");
+    {
+        // A plug-in supplies only the path. Paint the Core line and the same
+        // manifest geometry to prove weight, placement and DPI are identical.
+        const PluginToolbarIcon line{{{3, 13}, {13, 3}}};
+        bool identical = true;
+        for (const UINT dpi : {96u, 120u, 144u, 192u}) {
+            BITMAPINFO info{};
+            info.bmiHeader = {sizeof(BITMAPINFOHEADER), 64, -64, 1, 32, BI_RGB};
+            HDC dc = CreateCompatibleDC(nullptr);
+            void* pixels{};
+            const auto bmp = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &pixels, nullptr, 0);
+            if (!dc || !bmp || !pixels) {
+                if (bmp) DeleteObject(bmp);
+                if (dc) DeleteDC(dc);
+                identical = false;
+                continue;
+            }
+            const auto old = SelectObject(dc, bmp);
+            PatBlt(dc, 0, 0, 64, 64, WHITENESS);
+            DrawCenteredEditorIcon(dc, {0, 0, 64, 64}, EditorIcon::Line, dpi, RGB(32, 32, 32));
+            GdiFlush();
+            std::array<uint32_t, 64 * 64> core{};
+            std::memcpy(core.data(), pixels, sizeof(core));
+            PatBlt(dc, 0, 0, 64, 64, WHITENESS);
+            DrawPluginToolbarIcon(dc, {0, 0, 64, 64}, line, dpi, RGB(32, 32, 32));
+            GdiFlush();
+            identical &= std::memcmp(core.data(), pixels, sizeof(core)) == 0;
+            SelectObject(dc, old);
+            DeleteObject(bmp);
+            DeleteDC(dc);
+        }
+        ok &= Expect(identical, "Core and plugin icons use identical viewport, weight and color at four DPIs");
+    }
     ok &= Expect(SelectionWindowTestAccess::VerifyConnectedGroups(), "toolbar groups touch without a layout gap");
     ok &= Expect(SelectionWindowTestAccess::Verify(), "desktop drag, reverse drag, release endpoint, empty click and window snap");
     ok &= Expect(MonitorControllerTestAccess::Verify(), "event controller focus/menu/override/release/resume/source destruction");
@@ -614,7 +648,10 @@ int wmain() {
     services.getPlugins = [] {
         SettingsPluginItem item;
         item.id = L"org.example.image"; item.name = L"Test image plugin";
-        item.description = L"Plugin description from manifest only"; item.author = L"Test author";
+        item.description = L"Plugin description from manifest only";
+        for (int i = 0; i < 40; ++i)
+            item.description += L"\r\nAdditional lines for the independently scrollable plugin description.";
+        item.author = L"Test author";
         item.version = L"1.0.0"; item.status = L"Enabled - Not loaded"; item.loadPolicy = L"on_demand";
         item.hasSettings = true;
         return std::vector<SettingsPluginItem>{item};
@@ -631,12 +668,15 @@ int wmain() {
     HWND window = OwnWindow(L"NskrySettings");
     ok &= Expect(window != nullptr, "settings created");
     HWND tabs = GetDlgItem(window, 100);
-    const auto interaction = ::FindWindowExW(window, nullptr, L"NskryInteractionPage", nullptr);
+    const auto viewport = [&] { return GetDlgItem(window, 131); };
+    const auto page = [&] { return GetDlgItem(viewport(), 132); };
+    const auto control = [&](int id) { return GetDlgItem(page(), id); };
+    const auto interaction = ::FindWindowExW(page(), nullptr, L"NskryInteractionPage", nullptr);
     const auto shapeControl = ::GetDlgItem(interaction, 51);
     ok &= Expect(shapeControl && ::SendMessageW(shapeControl, CB_GETCURSEL, 0, 0) == static_cast<int>(DefaultShape::Line),
                  "annotation settings show the stored default shape");
     ::SendMessageW(shapeControl, CB_SETCURSEL, static_cast<int>(DefaultShape::Ellipse), 0);
-    HWND language = GetDlgItem(window, 105);
+    HWND language = control(105);
     SendMessageW(language, CB_SETCURSEL, 2, 0);
     SendMessageW(window, WM_COMMAND, MAKEWPARAM(105, CBN_SELCHANGE), LPARAM(language));
     ok &= Expect(IsWindowEnabled(GetDlgItem(window, 130)), "changing language marks settings dirty");
@@ -645,41 +685,61 @@ int wmain() {
                  manager.GetUserSettings().interaction.defaultShape == DefaultShape::Ellipse &&
                  !IsWindowEnabled(GetDlgItem(window, 130)), "applying saves the default shape and refreshes language");
     tabs = GetDlgItem(window, 100);
+    SetWindowPos(window, nullptr, 0, 0, 420, 380, SWP_NOMOVE | SWP_NOZORDER);
+    RECT headerBefore{}, footerBefore{}, generalBefore{}, headerAfter{}, footerAfter{}, generalAfter{};
+    GetWindowRect(tabs, &headerBefore);
+    GetWindowRect(GetDlgItem(window, 130), &footerBefore);
+    GetWindowRect(control(101), &generalBefore);
+    SendMessageW(viewport(), WM_VSCROLL, SB_BOTTOM, 0);
+    GetWindowRect(tabs, &headerAfter);
+    GetWindowRect(GetDlgItem(window, 130), &footerAfter);
+    GetWindowRect(control(101), &generalAfter);
+    ok &= Expect(EqualRect(&headerBefore, &headerAfter) && EqualRect(&footerBefore, &footerAfter) &&
+                 generalAfter.top < generalBefore.top && ::IsChild(viewport(), control(101)),
+                 "General settings and shortcuts scroll inside the page, with fixed navigation and Apply");
+    SetWindowPos(window, nullptr, 0, 0, 720, 590, SWP_NOMOVE | SWP_NOZORDER);
     TabCtrl_SetCurSel(tabs, 4);
     NMHDR effects{tabs, 100, TCN_SELCHANGE}; SendMessageW(window, WM_NOTIFY, 100, reinterpret_cast<LPARAM>(&effects));
     for (int id : {140,141,142,143,144,149,150,151,152,153,154})
-        ok &= Expect(InClient(window, GetDlgItem(window, id)) && IsWindowVisible(GetDlgItem(window, id)), "effects controls fit default client");
+        ok &= Expect(InClient(window, control(id)) && IsWindowVisible(control(id)), "effects controls fit default client");
     SetWindowPos(window, nullptr, 0, 0, 420, 380, SWP_NOMOVE | SWP_NOZORDER);
     SCROLLINFO horiz{sizeof(horiz), SIF_RANGE | SIF_PAGE};
     SCROLLINFO vert{sizeof(vert), SIF_RANGE | SIF_PAGE};
-    GetScrollInfo(window, SB_HORZ, &horiz);
-    GetScrollInfo(window, SB_VERT, &vert);
-    SendMessageW(window, WM_HSCROLL, SB_RIGHT, 0);
-    SendMessageW(window, WM_VSCROLL, SB_BOTTOM, 0);
+    GetScrollInfo(viewport(), SB_HORZ, &horiz);
+    GetScrollInfo(viewport(), SB_VERT, &vert);
+    SendMessageW(viewport(), WM_HSCROLL, SB_RIGHT, 0);
+    SendMessageW(viewport(), WM_VSCROLL, SB_BOTTOM, 0);
     ok &= Expect(horiz.nPage < static_cast<UINT>(horiz.nMax) && vert.nPage < static_cast<UINT>(vert.nMax) &&
                  InClient(window, GetDlgItem(window, 130)), "narrow settings scroll in both axes and keep Apply in view");
     SetWindowPos(window, nullptr, 0, 0, 720, 590, SWP_NOMOVE | SWP_NOZORDER);
-    SendMessageW(window, WM_HSCROLL, SB_LEFT, 0);
-    SendMessageW(window, WM_VSCROLL, SB_TOP, 0);
+    SendMessageW(viewport(), WM_HSCROLL, SB_LEFT, 0);
+    SendMessageW(viewport(), WM_VSCROLL, SB_TOP, 0);
     TabCtrl_SetCurSel(tabs, 2);
     NMHDR selected{tabs, 100, TCN_SELCHANGE}; SendMessageW(window, WM_NOTIFY, 100, reinterpret_cast<LPARAM>(&selected));
-    ok &= Expect(Text(GetDlgItem(window, 125)).find(L"Plugin description from manifest only") != std::wstring::npos, "selected plugin description shown");
-    ok &= Expect(Text(GetDlgItem(window, 125)).find(UiText(L"Local / unverified", L"本地安装／未经验证")) != std::wstring::npos, "source does not imply certified publisher");
+    ok &= Expect(Text(control(125)).find(L"Plugin description from manifest only") != std::wstring::npos, "selected plugin description shown");
+    ok &= Expect(Text(control(125)).find(UiText(L"Local / unverified", L"本地安装／未经验证")) != std::wstring::npos, "source does not imply certified publisher");
+    RECT contentBefore{}, contentAfter{};
+    GetWindowRect(page(), &contentBefore);
+    SendMessageW(control(125), EM_LINESCROLL, 0, 8);
+    GetWindowRect(page(), &contentAfter);
+    ok &= Expect(SendMessageW(control(125), EM_GETFIRSTVISIBLELINE, 0, 0) > 0 &&
+                 EqualRect(&contentBefore, &contentAfter), "plugin description scrolls inside its own control");
+
     for (int id : {120, 121, 122, 123, 124, 125, 126, 127, 128})
-        ok &= Expect(InClient(window, GetDlgItem(window, id)) && IsWindowVisible(GetDlgItem(window, id)), "plugin controls fit default client");
+        ok &= Expect(InClient(window, control(id)) && IsWindowVisible(control(id)), "plugin controls fit default client");
     SetWindowPos(window, nullptr, 0, 0, 1000, 800, SWP_NOMOVE | SWP_NOZORDER);
-    for (int id : {120, 125, 126, 127, 128}) ok &= Expect(InClient(window, GetDlgItem(window, id)), "resized plugin controls fit");
-    ok &= Expect(pluginSettingsCalls == 0 && IsWindowEnabled(GetDlgItem(window, 128)), "plugin settings metadata discovery is inert");
-    SendMessageW(window, WM_COMMAND, 128, LPARAM(GetDlgItem(window, 128)));
+    for (int id : {120, 125, 126, 127, 128}) ok &= Expect(InClient(window, control(id)), "resized plugin controls fit");
+    ok &= Expect(pluginSettingsCalls == 0 && IsWindowEnabled(control(128)), "plugin settings metadata discovery is inert");
+    SendMessageW(window, WM_COMMAND, 128, LPARAM(control(128)));
     ok &= Expect(pluginSettingsCalls == 1, "plugin settings opens only on explicit click");
     ok &= Expect(networkCalls == 0, "opening plugins page does not request updates");
-    SendMessageW(window,WM_COMMAND,124,LPARAM(GetDlgItem(window,124)));
+    SendMessageW(window,WM_COMMAND,124,LPARAM(control(124)));
     auto stale=pendingUpdate;
-    ok &= Expect(Text(GetDlgItem(window,124))==UiText(L"Cancel update", L"取消更新") && !IsWindowEnabled(GetDlgItem(window,123)),"active task UI and commit exclusion");
-    SendMessageW(window,WM_COMMAND,124,LPARAM(GetDlgItem(window,124)));
+    ok &= Expect(Text(control(124))==UiText(L"Cancel update", L"取消更新") && !IsWindowEnabled(control(123)),"active task UI and commit exclusion");
+    SendMessageW(window,WM_COMMAND,124,LPARAM(control(124)));
     UpdateTaskResult late;late.message=L"stale response";stale(late);
-    ok &= Expect(updateCancels==1 && Text(GetDlgItem(window,125)).find(L"stale response")==std::wstring::npos,"cancel ignores stale completion");
-    SendMessageW(window,WM_COMMAND,124,LPARAM(GetDlgItem(window,124)));
+    ok &= Expect(updateCancels==1 && Text(control(125)).find(L"stale response")==std::wstring::npos,"cancel ignores stale completion");
+    SendMessageW(window,WM_COMMAND,124,LPARAM(control(124)));
     SendMessageW(window, WM_CLOSE, 0, 0);
     pendingUpdate(late);
     ok &= Expect(updateCancels==2,"close cancels active work and ignores late callback");

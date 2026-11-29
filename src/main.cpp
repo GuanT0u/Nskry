@@ -127,6 +127,7 @@ static LRESULT CALLBACK StartupHintWndProc(HWND hwnd, UINT message, WPARAM wp, L
             20, 118, 260, 24, hwnd, reinterpret_cast<HMENU>(1), nullptr, nullptr);
         HWND ok = ::CreateWindowExW(0, L"BUTTON", L"OK", WS_CHILD | WS_VISIBLE | BS_DEFPUSHBUTTON,
             330, 152, 78, 28, hwnd, reinterpret_cast<HMENU>(IDOK), nullptr, nullptr);
+        nskry::desktop_style::StyleButtons(hwnd, nskry::DesktopUiPreferences().theme, IDOK);
         if (state->checkbox) ::SendMessageW(state->checkbox, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
         if (ok) ::SendMessageW(ok, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
         return 0;
@@ -430,7 +431,7 @@ int WINAPI wWinMain(
     MSG msg{};
     while (::GetMessageW(&msg, nullptr, 0, 0)) {
         if ((g_longImageEditor && g_longImageEditor->HandleTab(msg)) ||
-            (g_settingsWindow && g_settingsWindow->HandleTab(msg)))
+            (g_settingsWindow && g_settingsWindow->HandleInput(msg)))
             continue;
         ::TranslateMessage(&msg);
         ::DispatchMessageW(&msg);

@@ -671,6 +671,7 @@ void Show(HWND owner) {
     }
     RefreshProviderControls();
     RefreshFont(window);
+    nskry::desktop_style::StyleButtons(window, nskry::plugin_ui::preferences.theme, 1);
     nskry::plugin_ui::AttachTabNavigation(window);
     SendMessageW(window, WM_SIZE, 0, 0);
     ShowWindow(window, SW_SHOW);

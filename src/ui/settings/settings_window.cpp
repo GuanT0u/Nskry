@@ -15,7 +15,7 @@ constexpr int IDC_TAB = 100, IDC_RUN = 101, IDC_NOTIFY = 102, IDC_THEME = 103;
 constexpr int IDC_PLUGIN_LIST = 120, IDC_PLUGIN_TOGGLE = 121;
 constexpr int IDC_PLUGIN_UNINSTALL = 122, IDC_PLUGIN_INSTALL = 123, IDC_PLUGIN_CHECK_UPDATES = 124, IDC_APPLY = 130;
 constexpr int IDC_PLUGIN_DETAILS = 125, IDC_OFFICIAL_PLUGINS = 126, IDC_PLUGIN_POLICY = 127;
-constexpr int IDC_PLUGIN_SETTINGS = 128;
+constexpr int IDC_PLUGIN_SETTINGS = 128, IDC_VIEWPORT = 131, IDC_CONTENT = 132;
 constexpr const wchar_t* kThirdPartyPolicy =
     L"Official plugins are developed by Nskry's maintainer or explicitly adopted/certified developers or teams.\n\n"
     L"Other plugins are independent third-party software. Listing, installation, HTTPS or a hash does not certify their safety. "
@@ -43,43 +43,112 @@ void SettingsWindow::Show(HWND owner) {
         wc.hInstance = ::GetModuleHandleW(nullptr); wc.hCursor = ::LoadCursorW(nullptr, IDC_ARROW);
         wc.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_WINDOW + 1); wc.lpszClassName = L"NskrySettings";
         ::RegisterClassExW(&wc);
+        wc.lpfnWndProc = PageProc;
+        wc.hbrBackground = nullptr;
+        wc.lpszClassName = L"NskrySettingsPage";
+        ::RegisterClassExW(&wc);
     });
     INITCOMMONCONTROLSEX icc{ sizeof(icc), ICC_TAB_CLASSES | ICC_LISTVIEW_CLASSES | ICC_BAR_CLASSES };
     ::InitCommonControlsEx(&icc);
+    const UINT dpi = owner ? ::GetDpiForWindow(owner) : ::GetDpiForSystem();
     m_hwnd = ::CreateWindowExW(WS_EX_APPWINDOW, L"NskrySettings", UiText(L"Nskry Settings", L"Nskry 设置"),
-        WS_OVERLAPPEDWINDOW | WS_HSCROLL | WS_VSCROLL, CW_USEDEFAULT, CW_USEDEFAULT, 720, 590, owner, nullptr,
+        WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, CW_USEDEFAULT, CW_USEDEFAULT, ::MulDiv(744, dpi ? dpi : 96, 96),
+        ::MulDiv(620, dpi ? dpi : 96, 96), owner, nullptr,
         ::GetModuleHandleW(nullptr), this);
     if (!m_hwnd) return;
     ::ShowWindow(m_hwnd, SW_SHOW);
     ::SetForegroundWindow(m_hwnd);
 }
 
-bool SettingsWindow::HandleTab(const MSG &message) {
-    if (!m_hwnd || message.message != WM_KEYDOWN || message.wParam != VK_TAB ||
-        (message.hwnd != m_hwnd && !::IsChild(m_hwnd, message.hwnd)) ||
-        ::GetKeyState(VK_CONTROL) < 0)
+bool SettingsWindow::HandleInput(const MSG &message) {
+    if (!m_hwnd || (message.hwnd != m_hwnd && !::IsChild(m_hwnd, message.hwnd)))
+        return false;
+    if (message.message == WM_MOUSEWHEEL || message.message == WM_MOUSEHWHEEL)
+        return RouteWheel(message);
+    if (message.message != WM_KEYDOWN || message.wParam != VK_TAB || ::GetKeyState(VK_CONTROL) < 0)
         return false;
     const auto focus = ::GetFocus();
     const auto next = ::GetNextDlgTabItem(m_hwnd, ::IsChild(m_hwnd, focus) ? focus : nullptr,
                                          ::GetKeyState(VK_SHIFT) < 0);
     if (!next) return false;
-    if (next != m_apply) {
+    if (::IsChild(m_pageContent, next)) {
+        if (m_inputPage) m_inputPage->EnsureVisible(next);
+        if (m_jumpPage) m_jumpPage->EnsureVisible(next);
         RECT rect{}, client{};
         ::GetWindowRect(next, &rect);
-        ::MapWindowPoints(HWND_DESKTOP, m_hwnd, reinterpret_cast<POINT*>(&rect), 2);
-        ::GetClientRect(m_hwnd, &client);
+        ::MapWindowPoints(HWND_DESKTOP, m_viewport, reinterpret_cast<POINT*>(&rect), 2);
+        ::GetClientRect(m_viewport, &client);
         const UINT dpi = ::GetDpiForWindow(m_hwnd);
-        if (::IsWindowVisible(m_footer)) client.bottom -= ::MulDiv(48, dpi ? dpi : 96, 96);
         const auto expose = [dpi](LONG start, LONG end, LONG viewport) {
             const LONG delta = start < 0 ? start : end > viewport ? end - viewport : 0;
             return ::MulDiv(delta, 96, dpi ? dpi : 96);
         };
         m_scrollX += expose(rect.left, rect.right, client.right);
         m_scrollY += expose(rect.top, rect.bottom, client.bottom);
-        LayoutControls();
+        PositionPage();
     }
     ::SetFocus(next);
     return true;
+}
+
+bool SettingsWindow::RouteWheel(const MSG &message) {
+    if (::GetKeyState(VK_CONTROL) < 0) return false;
+    const POINT point{GET_X_LPARAM(message.lParam), GET_Y_LPARAM(message.lParam)};
+    RECT viewport{};
+    if (!::GetWindowRect(m_viewport, &viewport) || !::PtInRect(&viewport, point)) return false;
+    const auto under = ::WindowFromPoint(point);
+    const bool horizontal = message.message == WM_MOUSEHWHEEL || (GET_KEYSTATE_WPARAM(message.wParam) & MK_SHIFT);
+    const int delta = GET_WHEEL_DELTA_WPARAM(message.wParam);
+    if (!horizontal) {
+        for (const auto pane : {m_pluginList, m_pluginDetails, m_inputPage ? m_inputPage->Hwnd() : nullptr,
+                                m_interactionPage ? m_interactionPage->Hwnd() : nullptr,
+                                m_jumpPage ? m_jumpPage->Hwnd() : nullptr}) {
+            if (!pane || !::IsWindowVisible(pane) || (under != pane && !::IsChild(pane, under))) continue;
+            SCROLLINFO info{sizeof(info), SIF_ALL};
+            if (::GetScrollInfo(pane, SB_VERT, &info) && (delta > 0 ? info.nPos > info.nMin
+                : info.nPos + static_cast<int>(info.nPage) <= info.nMax)) {
+                ::SendMessageW(pane, message.message, message.wParam, message.lParam);
+                return true;
+            }
+        }
+    }
+    m_wheelRemainder += delta;
+    const int steps = m_wheelRemainder / WHEEL_DELTA;
+    m_wheelRemainder %= WHEEL_DELTA;
+    if (!steps) return true;
+    if (horizontal) m_scrollX += (message.message == WM_MOUSEHWHEEL ? steps : -steps) * 48;
+    else m_scrollY -= steps * 48;
+    PositionPage();
+    return true;
+}
+
+LRESULT CALLBACK SettingsWindow::PageProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    if (msg == WM_NCCREATE)
+        ::SetWindowLongPtrW(hwnd, GWLP_USERDATA,
+            reinterpret_cast<LONG_PTR>(reinterpret_cast<CREATESTRUCTW*>(lp)->lpCreateParams));
+    const auto self = reinterpret_cast<SettingsWindow*>(::GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+    if (!self) return ::DefWindowProcW(hwnd, msg, wp, lp);
+    switch (msg) {
+    case WM_ERASEBKGND:
+        self->PaintBackground(hwnd, reinterpret_cast<HDC>(wp));
+        return TRUE;
+    case WM_VSCROLL:
+    case WM_HSCROLL:
+        if (!lp && hwnd == self->m_viewport) {
+            self->ScrollSettings(msg == WM_VSCROLL ? SB_VERT : SB_HORZ, LOWORD(wp));
+            return 0;
+        }
+        if (!lp) break;
+        [[fallthrough]];
+    case WM_COMMAND:
+    case WM_NOTIFY:
+    case WM_NSKRY_SETTINGS_DIRTY:
+    case WM_CTLCOLORSTATIC:
+    case WM_CTLCOLOREDIT:
+    case WM_CTLCOLORLISTBOX:
+        return ::SendMessageW(self->m_hwnd, msg, wp, lp);
+    }
+    return ::DefWindowProcW(hwnd, msg, wp, lp);
 }
 
 LRESULT CALLBACK SettingsWindow::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
@@ -127,14 +196,8 @@ LRESULT SettingsWindow::HandleMessage(UINT msg, WPARAM wp, LPARAM lp) {
         m_palette = GetDesktopPalette();
         ::InvalidateRect(m_hwnd, nullptr, TRUE);
         return 0;
-    case WM_DRAWITEM:
-        if (wp == IDC_TAB && lp) {
-            PaintTab(*reinterpret_cast<const DRAWITEMSTRUCT*>(lp));
-            return TRUE;
-        }
-        break;
     case WM_ERASEBKGND:
-        PaintBackground(reinterpret_cast<HDC>(wp));
+        PaintBackground(m_hwnd, reinterpret_cast<HDC>(wp));
         return TRUE;
     case WM_CTLCOLORSTATIC:
     case WM_CTLCOLOREDIT:
@@ -159,22 +222,13 @@ LRESULT SettingsWindow::HandleMessage(UINT msg, WPARAM wp, LPARAM lp) {
         LayoutControls();
         return 0;
     }
-    case WM_GETMINMAXINFO:
-        reinterpret_cast<MINMAXINFO*>(lp)->ptMinTrackSize = {390, 360}; return 0;
-    case WM_MOUSEWHEEL:
-    case WM_MOUSEHWHEEL: {
-        const int steps = GET_WHEEL_DELTA_WPARAM(wp) / WHEEL_DELTA;
-        if (msg == WM_MOUSEHWHEEL || (GET_KEYSTATE_WPARAM(wp) & MK_SHIFT))
-            m_scrollX += (msg == WM_MOUSEHWHEEL ? steps : -steps) * 48;
-        else
-            m_scrollY -= steps * 48;
-        LayoutControls();
+    case WM_GETMINMAXINFO: {
+        const UINT dpi = ::GetDpiForWindow(m_hwnd);
+        reinterpret_cast<MINMAXINFO*>(lp)->ptMinTrackSize = {
+            ::MulDiv(360, dpi ? dpi : 96, 96), ::MulDiv(340, dpi ? dpi : 96, 96)};
         return 0;
     }
-    case WM_VSCROLL:
-        if (!lp) { ScrollSettings(SB_VERT, LOWORD(wp)); return 0; } break;
     case WM_HSCROLL:
-        if (!lp) { ScrollSettings(SB_HORZ, LOWORD(wp)); return 0; }
         for (int i = 0; i < 6; ++i)
             if (reinterpret_cast<HWND>(lp) == m_visualSliders[i]) OnVisualControl(149 + i);
         return 0;
@@ -199,36 +253,78 @@ LRESULT SettingsWindow::HandleMessage(UINT msg, WPARAM wp, LPARAM lp) {
     return ::DefWindowProcW(m_hwnd, msg, wp, lp);
 }
 
-void SettingsWindow::PaintBackground(HDC dc) const {
+void SettingsWindow::PaintBackground(HWND surface, HDC dc) const {
     RECT client{};
-    ::GetClientRect(m_hwnd, &client);
+    ::GetClientRect(surface, &client);
     ::FillRect(dc, &client, Brush(dc, m_palette.window));
+    if (surface != m_pageContent || m_page != 0) return;
     const UINT dpi = ::GetDpiForWindow(m_hwnd);
     const auto scale = [dpi](int n) { return ::MulDiv(n, dpi ? dpi : 96, 96); };
-    RECT divider{0, scale(49 - m_scrollY), client.right, scale(49 - m_scrollY) + 1};
-    ::FillRect(dc, &divider, Brush(dc, m_palette.border));
-    if (m_page != 0) return;
-
     Gdiplus::Graphics graphics(dc);
     graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
-    for (RECT card : {RECT{32, 56, 356, 220}, RECT{374, 56, 662, 220}}) {
-        PaintRoundedPanel(graphics, {scale(card.left - m_scrollX), scale(card.top - m_scrollY),
-                          scale(card.right - m_scrollX), scale(card.bottom - m_scrollY)}, scale(12),
-                          m_palette.panel, m_palette.border);
+    for (const auto &card : m_generalCards)
+        PaintRoundedPanel(graphics, {scale(card.left), scale(card.top), scale(card.right), scale(card.bottom)},
+                          scale(12), m_palette.panel, m_palette.border);
+}
+
+LRESULT CALLBACK SettingsWindow::NavigationProc(HWND window, UINT message, WPARAM wp, LPARAM lp,
+                                                UINT_PTR id, DWORD_PTR data) {
+    const auto self = reinterpret_cast<SettingsWindow*>(data);
+    if (message == WM_ERASEBKGND) return TRUE;
+    if (message == WM_PAINT) {
+        PAINTSTRUCT paint{};
+        const auto dc = ::BeginPaint(window, &paint);
+        self->PaintNavigation(window, dc);
+        ::EndPaint(window, &paint);
+        return 0;
+    }
+    if (message == WM_PRINTCLIENT) {
+        self->PaintNavigation(window, reinterpret_cast<HDC>(wp));
+        return 0;
+    }
+    if (message == WM_NCDESTROY) ::RemoveWindowSubclass(window, NavigationProc, id);
+    return ::DefSubclassProc(window, message, wp, lp);
+}
+
+void SettingsWindow::PaintNavigation(HWND window, HDC dc) const {
+    RECT bounds{};
+    ::GetClientRect(window, &bounds);
+    ::FillRect(dc, &bounds, Brush(dc, m_palette.window));
+    const int count = TabCtrl_GetItemCount(window);
+    RECT row{};
+    {
+        Gdiplus::Graphics canvas(dc);
+        canvas.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+        const auto radius = ::MulDiv(desktop_style::ToolbarRadius, ::GetDpiForWindow(m_hwnd), 96);
+        const auto paint = [&] {
+            if (!::IsRectEmpty(&row))
+                PaintRoundedPanel(canvas, row, radius, m_palette.panel, m_palette.border);
+        };
+        for (int i = 0; i < count; ++i) {
+            RECT item{};
+            if (!TabCtrl_GetItemRect(window, i, &item)) continue;
+            if (row.top == item.top && !::IsRectEmpty(&row)) row.right = item.right;
+            else { paint(); row = item; }
+        }
+        paint();
+    }
+    const int focus = ::GetFocus() == window ? TabCtrl_GetCurFocus(window) : -1;
+    for (int i = 0; i < count; ++i) {
+        RECT item{};
+        if (TabCtrl_GetItemRect(window, i, &item)) PaintTab(dc, item, i, i == focus);
     }
 }
 
-void SettingsWindow::PaintTab(const DRAWITEMSTRUCT &item) const {
-    RECT bounds = item.rcItem;
-    const bool selected = static_cast<int>(item.itemID) == m_page;
-    ::FillRect(item.hDC, &bounds, Brush(item.hDC, m_palette.window));
+void SettingsWindow::PaintTab(HDC dc, RECT bounds, int index, bool focused) const {
+    const bool selected = index == m_page;
     const auto dpi = ::GetDpiForWindow(m_hwnd);
-    ::InflateRect(&bounds, -::MulDiv(3, dpi, 96), -::MulDiv(2, dpi, 96));
+    const int inset = ::MulDiv(desktop_style::ToolbarInset, dpi, 96);
+    ::InflateRect(&bounds, -inset, -inset);
     if (selected) {
-        Gdiplus::Graphics graphics(item.hDC);
-        graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+        Gdiplus::Graphics surface(dc);
+        surface.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
         const bool highContrast = DesktopHighContrast();
-        PaintRoundedPanel(graphics, bounds, ::MulDiv(8, dpi, 96),
+        PaintRoundedPanel(surface, bounds, ::MulDiv(desktop_style::ControlRadius, dpi, 96),
                           highContrast ? m_palette.accent : m_palette.hover, m_palette.accent);
     }
     wchar_t title[80]{};
@@ -236,29 +332,37 @@ void SettingsWindow::PaintTab(const DRAWITEMSTRUCT &item) const {
     tab.mask = TCIF_TEXT;
     tab.pszText = title;
     tab.cchTextMax = ARRAYSIZE(title);
-    TabCtrl_GetItem(m_tab, item.itemID, &tab);
+    TabCtrl_GetItem(m_tab, index, &tab);
     const auto font = selected && m_headingFont ? m_headingFont : m_font;
-    const auto old = font ? ::SelectObject(item.hDC, font) : nullptr;
-    ::SetBkMode(item.hDC, TRANSPARENT);
-    ::SetTextColor(item.hDC, selected && DesktopHighContrast() ? m_palette.onAccent : m_palette.text);
-    ::DrawTextW(item.hDC, title, -1, &bounds, DT_CENTER | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
-    if (old) ::SelectObject(item.hDC, old);
-    if (item.itemState & ODS_FOCUS) {
+    const auto old = font ? ::SelectObject(dc, font) : nullptr;
+    ::SetBkMode(dc, TRANSPARENT);
+    ::SetTextColor(dc, selected && DesktopHighContrast() ? m_palette.onAccent : m_palette.text);
+    ::DrawTextW(dc, title, -1, &bounds, DT_CENTER | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX);
+    if (old) ::SelectObject(dc, old);
+    if (focused) {
         ::InflateRect(&bounds, -3, -3);
-        ::DrawFocusRect(item.hDC, &bounds);
+        ::DrawFocusRect(dc, &bounds);
     }
 }
 
 void SettingsWindow::CreateControls() {
-    m_tab = ::CreateWindowExW(0, WC_TABCONTROLW, nullptr, WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_CLIPSIBLINGS | TCS_BUTTONS | TCS_FIXEDWIDTH | TCS_OWNERDRAWFIXED,
+    m_tab = ::CreateWindowExW(0, WC_TABCONTROLW, nullptr, WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_CLIPSIBLINGS | TCS_BUTTONS | TCS_FIXEDWIDTH | TCS_MULTILINE,
         12, 12, 680, 32, m_hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_TAB)), nullptr, nullptr);
     const wchar_t* tabs[] = { UiText(L"General", L"常规"), UiText(L"Hotkeys", L"快捷键"), UiText(L"Plugins", L"插件"), UiText(L"About", L"关于"), UiText(L"Window effects", L"窗口效果"), UiText(L"Input appearance", L"输入外观") };
     for (const auto* tab : tabs) { TCITEMW item{}; item.mask = TCIF_TEXT; item.pszText = const_cast<wchar_t*>(tab); TabCtrl_InsertItem(m_tab, TabCtrl_GetItemCount(m_tab), &item); }
+    ::SetWindowSubclass(m_tab, NavigationProc, 1, reinterpret_cast<DWORD_PTR>(this));
+    const auto page = [&](HWND parent, int id, DWORD flags) {
+        return ::CreateWindowExW(WS_EX_CONTROLPARENT, L"NskrySettingsPage", L"",
+            WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN | flags, 0, 0, 0, 0, parent,
+            reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), ::GetModuleHandleW(nullptr), this);
+    };
+    m_viewport = page(m_hwnd, IDC_VIEWPORT, WS_VSCROLL | WS_HSCROLL);
+    m_pageContent = page(m_viewport, IDC_CONTENT, 0);
     auto control = [&](DWORD style, const wchar_t* text, int id, int x, int y, int w, int h) {
-        return ::CreateWindowExW(0, L"BUTTON", text, WS_CHILD | style | ((style & BS_TYPEMASK) == BS_GROUPBOX ? 0 : WS_TABSTOP), x, y, w, h, m_hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), nullptr, nullptr); };
+        return ::CreateWindowExW(0, L"BUTTON", text, WS_CHILD | style | ((style & BS_TYPEMASK) == BS_GROUPBOX ? 0 : WS_TABSTOP), x, y, w, h, m_pageContent, reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), nullptr, nullptr); };
     const auto labelAt = [&](const wchar_t *label, int x, int y, int width) {
         return ::CreateWindowExW(0, L"STATIC", label, WS_CHILD | SS_CENTERIMAGE | SS_NOPREFIX,
-                                 x, y, width, 24, m_hwnd, nullptr, nullptr, nullptr);
+                                 x, y, width, 24, m_pageContent, nullptr, nullptr, nullptr);
     };
     m_generalHeadings = {
         labelAt(UiText(L"Startup and notifications", L"启动与通知"), 48, 68, 292),
@@ -273,11 +377,11 @@ void SettingsWindow::CreateControls() {
     m_generalDecor.push_back(labelAt(UiText(L"Theme", L"主题"), 390, 105, 92));
     m_generalDecor.push_back(labelAt(UiText(L"Language", L"语言"), 390, 151, 92));
     m_theme = ::CreateWindowExW(0, WC_COMBOBOXW, nullptr, WS_CHILD | WS_TABSTOP | CBS_DROPDOWNLIST, 484, 104, 160, 150,
-                            m_hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_THEME)), nullptr, nullptr);
+                            m_pageContent, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_THEME)), nullptr, nullptr);
     for (const auto *label : {UiText(L"System", L"跟随系统"), UiText(L"Light", L"浅色"), UiText(L"Dark", L"深色")})
         ::SendMessageW(m_theme, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(label));
     m_language = ::CreateWindowExW(0, WC_COMBOBOXW, nullptr, WS_CHILD | WS_TABSTOP | CBS_DROPDOWNLIST,
-        484, 150, 160, 150, m_hwnd, reinterpret_cast<HMENU>(105), nullptr, nullptr);
+        484, 150, 160, 150, m_pageContent, reinterpret_cast<HMENU>(105), nullptr, nullptr);
     for (const auto* label : {L"System / 跟随系统", L"简体中文", L"English"})
         ::SendMessageW(m_language, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(label));
     auto definitions = m_services.getShortcuts ? m_services.getShortcuts() : CoreShortcuts();
@@ -300,34 +404,35 @@ void SettingsWindow::CreateControls() {
     m_hotkeyDecor.push_back(::CreateWindowExW(0,L"STATIC",
         UiText(L"Release all keys to finish recording. You can also type a shortcut such as Ctrl+Alt+A. Hold shortcuts accept Alt or Space. Wheel shortcuts can use Shift+Wheel.",
                L"松开所有按键以完成录制，也可输入 Ctrl+Alt+A 等组合。按住类快捷键可用 Alt 或空格，滚轮类可用 Shift+Wheel。"),
-        WS_CHILD,32,58,630,44,m_hwnd,nullptr,nullptr,nullptr));
-    m_inputPage=std::make_unique<InputPage>(m_hwnd,definitions,false,m_services.setRecording,nullptr);
-    m_jumpPage=std::make_unique<InputPage>(m_hwnd,definitions,true,nullptr,[this](const std::wstring& id){SelectPage(1);m_inputPage->Jump(id);});
-    m_interactionPage=std::make_unique<InteractionPage>(m_hwnd);
+        WS_CHILD,32,58,630,44,m_pageContent,nullptr,nullptr,nullptr));
+    m_inputPage=std::make_unique<InputPage>(m_pageContent,definitions,false,m_services.setRecording,nullptr);
+    m_jumpPage=std::make_unique<InputPage>(m_pageContent,definitions,true,nullptr,[this](const std::wstring& id){SelectPage(1);m_inputPage->Jump(id);});
+    m_interactionPage=std::make_unique<InteractionPage>(m_pageContent);
     m_pluginHeadings = {labelAt(UiText(L"Installed plugins", L"已安装插件"), 32, 61, 240),
                         labelAt(UiText(L"Plugin details", L"插件详情"), 282, 61, 350)};
-    m_pluginList = ::CreateWindowExW(WS_EX_CLIENTEDGE, L"LISTBOX", nullptr, WS_CHILD | WS_TABSTOP | LBS_NOTIFY | WS_VSCROLL | LBS_NOINTEGRALHEIGHT, 32, 58, 630, 240, m_hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_PLUGIN_LIST)), nullptr, nullptr);
+    m_pluginList = ::CreateWindowExW(0, L"LISTBOX", nullptr, WS_CHILD | WS_TABSTOP | LBS_NOTIFY | WS_VSCROLL | WS_HSCROLL | LBS_NOINTEGRALHEIGHT, 32, 58, 630, 240, m_pageContent, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_PLUGIN_LIST)), nullptr, nullptr);
     m_pluginToggle = control(BS_PUSHBUTTON, UiText(L"Enable / Disable", L"启用或禁用"), IDC_PLUGIN_TOGGLE, 32, 315, 130, 28);
     m_pluginUninstall = control(BS_PUSHBUTTON, UiText(L"Uninstall", L"卸载"), IDC_PLUGIN_UNINSTALL, 175, 315, 100, 28);
     m_pluginInstall = control(BS_PUSHBUTTON, UiText(L"Install third-party plugin...", L"安装第三方插件…"), IDC_PLUGIN_INSTALL, 288, 315, 190, 28);
     m_pluginCheckUpdates = control(BS_PUSHBUTTON, UiText(L"Check for updates", L"检查更新"), IDC_PLUGIN_CHECK_UPDATES, 492, 315, 170, 28);
-    m_pluginDetails = ::CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", UiText(L"Select a plugin to view its information.", L"选择插件以查看详情。"),
+    m_pluginDetails = ::CreateWindowExW(0, L"EDIT", UiText(L"Select a plugin to view its information.", L"选择插件以查看详情。"),
         WS_CHILD | WS_TABSTOP | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | WS_VSCROLL,
-        32, 250, 630, 130, m_hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_PLUGIN_DETAILS)), nullptr, nullptr);
+        32, 250, 630, 130, m_pageContent, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_PLUGIN_DETAILS)), nullptr, nullptr);
     m_officialPlugins = control(BS_PUSHBUTTON, UiText(L"Browse official plugins...", L"浏览官方插件…"), IDC_OFFICIAL_PLUGINS, 32, 420, 210, 28);
     m_thirdPartyPolicy = control(BS_PUSHBUTTON, UiText(L"Third-party plugin policy...", L"第三方插件政策…"), IDC_PLUGIN_POLICY, 255, 420, 220, 28);
     m_pluginSettings = control(BS_PUSHBUTTON, UiText(L"Plugin settings...", L"插件设置…"), IDC_PLUGIN_SETTINGS, 488, 420, 174, 28);
     m_aboutText = ::CreateWindowExW(0, L"STATIC", UiText(
         L"Nskry\n\nLightweight Windows capture and picture in picture.\n\nVersion " NSKRY_VERSION L"\nPlugin API version 2",
         L"Nskry\n\n轻量 Windows 截图与画中画工具。\n\n版本 " NSKRY_VERSION L"\n插件 API 版本 2"), WS_CHILD | SS_LEFT,
-        52, 72, 520, 180, m_hwnd, nullptr, nullptr, nullptr);
+        52, 72, 520, 180, m_pageContent, nullptr, nullptr, nullptr);
     m_footer = ::CreateWindowExW(0, L"STATIC", L"", WS_CHILD | SS_LEFT, 0, 0, 0, 0,
         m_hwnd, nullptr, nullptr, nullptr);
     m_dirty = ::CreateWindowExW(0, L"STATIC", L"", WS_CHILD | SS_LEFT | SS_CENTERIMAGE,
         0, 0, 0, 0, m_hwnd, nullptr, nullptr, nullptr);
-    m_apply = control(WS_VISIBLE | BS_DEFPUSHBUTTON, UiText(L"Apply", L"应用"), IDC_APPLY, 580, 420, 110, 32);
+    m_apply = ::CreateWindowExW(0, L"BUTTON", UiText(L"Apply", L"应用"), WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON,
+        0, 0, 0, 0, m_hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_APPLY)), nullptr, nullptr);
     auto visual = [&](const wchar_t* type, const wchar_t* text, DWORD style, int id, int x, int y, int w, int h) {
-        HWND item = ::CreateWindowExW(0, type, text, WS_CHILD | style, x, y, w, h, m_hwnd,
+        HWND item = ::CreateWindowExW(0, type, text, WS_CHILD | style, x, y, w, h, m_pageContent,
             reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), nullptr, nullptr);
         m_visualControls.push_back(item); return item;
     };
@@ -358,25 +463,25 @@ void SettingsWindow::CreateControls() {
            L"Effects apply to the window appearance. Copy, Save and OCR use the original image.\nSelect Apply to update existing and future windows.",
            L"窗口效果仅用于显示。复制、保存和文字识别使用原图。\n选择「应用」以更新现有及之后打开的窗口。"),
            0, 0, 50, 404, 600, 62);
-    SelectPage(0);
     m_controlBounds.clear();
-    for (HWND child = ::GetWindow(m_hwnd, GW_CHILD); child; child = ::GetWindow(child, GW_HWNDNEXT)) {
+    for (const auto child : m_visualControls) {
         RECT bounds{};
         wchar_t cls[32]{};
         ::GetClassNameW(child, cls, ARRAYSIZE(cls));
         if (_wcsicmp(cls, WC_COMBOBOXW) ||
             !::SendMessageW(child, CB_GETDROPPEDCONTROLRECT, 0, reinterpret_cast<LPARAM>(&bounds)))
             ::GetWindowRect(child, &bounds);
-        ::MapWindowPoints(HWND_DESKTOP, m_hwnd, reinterpret_cast<POINT*>(&bounds), 2);
+        ::MapWindowPoints(HWND_DESKTOP, m_pageContent, reinterpret_cast<POINT*>(&bounds), 2);
         m_controlBounds.push_back({child, bounds});
     }
+    SelectPage(0);
     ApplyUiFont();
     LayoutControls();
 }
 
 void SettingsWindow::ScrollSettings(int bar, int request) {
     SCROLLINFO info{sizeof(info), SIF_ALL};
-    if (!::GetScrollInfo(m_hwnd, bar, &info)) return;
+    if (!::GetScrollInfo(m_viewport, bar, &info)) return;
     int &position = bar == SB_HORZ ? m_scrollX : m_scrollY;
     switch (request) {
     case SB_LINEUP: position -= 32; break;
@@ -389,7 +494,7 @@ void SettingsWindow::ScrollSettings(int bar, int request) {
     case SB_BOTTOM: position = info.nMax; break;
     default: return;
     }
-    LayoutControls();
+    PositionPage();
 }
 
 void SettingsWindow::ApplyUiFont() {
@@ -397,6 +502,7 @@ void SettingsWindow::ApplyUiFont() {
     const UINT dpi = ::GetDpiForWindow(m_hwnd);
     if (!::SystemParametersInfoForDpi(SPI_GETNONCLIENTMETRICS, sizeof(metrics), &metrics, 0, dpi))
         return;
+    metrics.lfMessageFont.lfHeight = (std::min<LONG>)(metrics.lfMessageFont.lfHeight, -::MulDiv(14, dpi ? dpi : 96, 96));
     HFONT font = ::CreateFontIndirectW(&metrics.lfMessageFont);
     if (!font) return;
     ::EnumChildWindows(m_hwnd, [](HWND child, LPARAM value) -> BOOL {
@@ -405,81 +511,148 @@ void SettingsWindow::ApplyUiFont() {
     }, reinterpret_cast<LPARAM>(font));
     if (m_font) ::DeleteObject(m_font);
     m_font = font;
+    const auto theme = DesktopUiPreferences().theme;
+    desktop_style::StyleButtons(m_hwnd, theme, IDC_APPLY);
+    desktop_style::StyleButtons(m_pageContent, theme, IDC_PLUGIN_SETTINGS, IDC_PLUGIN_UNINSTALL);
+    if (m_interactionPage) desktop_style::StyleButtons(m_interactionPage->Hwnd(), theme);
     metrics.lfMessageFont.lfWeight = FW_SEMIBOLD;
+    metrics.lfMessageFont.lfHeight = (std::min<LONG>)(metrics.lfMessageFont.lfHeight, -::MulDiv(16, dpi ? dpi : 96, 96));
     HFONT heading = ::CreateFontIndirectW(&metrics.lfMessageFont);
     for (const auto &headings : {&m_generalHeadings, &m_pluginHeadings})
         for (const auto child : *headings)
             ::SendMessageW(child, WM_SETFONT, reinterpret_cast<WPARAM>(heading ? heading : font), TRUE);
+    for (auto* input : {m_inputPage.get(), m_jumpPage.get()}) {
+        if (!input) continue;
+        input->SetHeadingFont(heading ? heading : font);
+        desktop_style::StyleButtons(input->Hwnd(), theme);
+    }
     if (m_headingFont) ::DeleteObject(m_headingFont);
     m_headingFont = heading;
 }
 
-void SettingsWindow::LayoutControls() {
-    if (!m_tab) return;
-    RECT client{}; ::GetClientRect(m_hwnd, &client);
+void SettingsWindow::PositionPage() {
+    RECT viewport{};
+    ::GetClientRect(m_viewport, &viewport);
     const UINT dpi = ::GetDpiForWindow(m_hwnd);
     const auto scale = [dpi](int n) { return ::MulDiv(n, dpi ? dpi : 96, 96); };
-    const int viewWidth = ::MulDiv(client.right, 96, dpi ? dpi : 96);
-    const int viewHeight = ::MulDiv(client.bottom, 96, dpi ? dpi : 96);
-    const int contentWidth = (std::max)(704, viewWidth), contentHeight = (std::max)(538, viewHeight);
-    const auto setScroll = [&](int bar, int content, int view, int &position) {
-        position = std::clamp(position, 0, content - view);
-        SCROLLINFO scroll{sizeof(scroll), SIF_RANGE | SIF_PAGE | SIF_POS | SIF_DISABLENOSCROLL,
-                          0, content - 1, static_cast<UINT>(view), position};
-        ::SetScrollInfo(m_hwnd, bar, &scroll, TRUE);
+    const auto scroll = [&](int axis, int extent, int visible, int &offset) {
+        const int view = ::MulDiv(visible, 96, dpi ? dpi : 96);
+        offset = std::clamp(offset, 0, (std::max)(0, extent - view));
+        SCROLLINFO info{sizeof(info), static_cast<UINT>(SIF_RANGE | SIF_PAGE | SIF_POS | (axis == SB_VERT ? SIF_DISABLENOSCROLL : 0)),
+                        0, (std::max)(0, extent - 1), static_cast<UINT>(view), offset};
+        ::SetScrollInfo(m_viewport, axis, &info, TRUE);
     };
-    setScroll(SB_HORZ, contentWidth, viewWidth, m_scrollX);
-    setScroll(SB_VERT, contentHeight, viewHeight, m_scrollY);
-    client.right = contentWidth;
-    client.bottom = contentHeight;
-    const auto move = [&](HWND control, int x, int y, int w, int h) {
-        if (control) ::SetWindowPos(control, nullptr, scale(x - m_scrollX), scale(y - m_scrollY),
-            scale(w), scale(h), SWP_NOZORDER | SWP_NOACTIVATE);
-    };
-    for (const auto &entry : m_controlBounds) {
-        const HWND child = entry.first;
-        if (child == m_apply || child == m_footer || child == m_dirty || child == m_tab || child == m_pluginList ||
-            child == m_pluginDetails || child == m_pluginToggle || child == m_pluginUninstall ||
-            child == m_pluginInstall || child == m_pluginCheckUpdates || child == m_officialPlugins ||
-            child == m_thirdPartyPolicy || child == m_pluginSettings ||
-            (m_inputPage && child == m_inputPage->Hwnd()) || (m_jumpPage && child == m_jumpPage->Hwnd()) ||
-            (m_interactionPage && child == m_interactionPage->Hwnd()))
-            continue;
-        const auto &bounds = entry.second;
-        move(child, bounds.left, bounds.top, bounds.right - bounds.left, bounds.bottom - bounds.top);
-    }
-    const int width = (std::max)(630, static_cast<int>(client.right) - 64);
-    move(m_tab, 16, 12, contentWidth - 32, 36);
-    if (const int count = TabCtrl_GetItemCount(m_tab); count > 0)
-        TabCtrl_SetItemSize(m_tab, scale((contentWidth - 44) / count), scale(32));
+    scroll(SB_HORZ, m_contentWidth, viewport.right, m_scrollX);
+    scroll(SB_VERT, m_contentHeight, viewport.bottom, m_scrollY);
+    ::SetWindowPos(m_pageContent, nullptr, -scale(m_scrollX), -scale(m_scrollY),
+                   scale(m_contentWidth), scale(m_contentHeight), SWP_NOZORDER | SWP_NOACTIVATE);
+    ::InvalidateRect(m_pageContent, nullptr, TRUE);
+}
 
-    const int listWidth = width / 3, detailsX = 32 + listWidth + 12;
-    const int rowsY = 88, buttonsY = contentHeight - 132;
-    if (m_pluginHeadings.size() == 2) {
-        move(m_pluginHeadings[0], 32, 60, listWidth, 24);
-        move(m_pluginHeadings[1], detailsX, 60, width - listWidth - 12, 24);
+void SettingsWindow::LayoutControls() {
+    if (!m_pageContent || !m_tab || !m_apply) return;
+    RECT client{};
+    ::GetClientRect(m_hwnd, &client);
+    const UINT dpi = ::GetDpiForWindow(m_hwnd);
+    const auto scale = [dpi](int n) { return ::MulDiv(n, dpi ? dpi : 96, 96); };
+    const auto logical = [dpi](int n) { return ::MulDiv(n, 96, dpi ? dpi : 96); };
+    const int viewWidth = logical(client.right), viewHeight = logical(client.bottom);
+    const int columns = viewWidth >= 670 ? 6 : 3;
+    const int header = columns == 6 ? 52 : 86;
+    const int footer = (::GetWindowLongPtrW(m_footer, GWL_STYLE) & WS_VISIBLE) ? 52 : 0;
+    const auto move = [&](HWND control, int x, int y, int width, int height) {
+        if (control) ::SetWindowPos(control, nullptr, scale(x), scale(y), scale((std::max)(1, width)),
+                                    scale((std::max)(1, height)), SWP_NOZORDER | SWP_NOACTIVATE);
+    };
+    move(m_tab, 12, 8, viewWidth - 24, header - 8);
+    TabCtrl_SetItemSize(m_tab, scale((std::max)(1, (viewWidth - 34) / columns)), scale(32));
+    move(m_viewport, 0, header, viewWidth, viewHeight - header - footer);
+    move(m_footer, 0, viewHeight - 52, viewWidth, 52);
+    move(m_dirty, 16, viewHeight - 42, viewWidth - 150, 32);
+    move(m_apply, viewWidth - 120, viewHeight - 42, 104, 32);
+
+    ::ShowScrollBar(m_viewport, SB_HORZ, (m_page == 4 || m_page == 5) && viewWidth < 664);
+    RECT viewport{};
+    ::GetClientRect(m_viewport, &viewport);
+    const int width = (std::max)((m_page == 4 || m_page == 5) ? 644 : 252, logical(viewport.right));
+    const int availableHeight = logical(viewport.bottom);
+    const int left = 16, right = width - 16, content = right - left;
+    int bottom = 0;
+
+    if (m_page == 0) {
+        const bool wide = content >= 590;
+        const int behaviorWidth = wide ? (content - 12) / 2 : content;
+        const int appearanceX = wide ? left + behaviorWidth + 12 : left;
+        const int appearanceY = wide ? 16 : 188;
+        m_generalCards[0] = {left, 16, left + behaviorWidth, 176};
+        m_generalCards[1] = {appearanceX, appearanceY, right, appearanceY + 160};
+        move(m_generalHeadings[0], left + 14, 25, behaviorWidth - 28, 26);
+        move(m_runAtStartup, left + 14, 58, behaviorWidth - 28, 30);
+        move(m_notifications, left + 14, 90, behaviorWidth - 28, 30);
+        move(m_hideMonitor, left + 14, 123, behaviorWidth - 28, 42);
+        move(m_generalHeadings[1], appearanceX + 14, appearanceY + 9, right - appearanceX - 28, 26);
+        const int bodyX = appearanceX + 14, controlsX = appearanceX + (right - appearanceX) * 2 / 5;
+        move(m_generalDecor[2], bodyX, appearanceY + 46, controlsX - bodyX - 4, 28);
+        move(m_generalDecor[3], bodyX, appearanceY + 91, controlsX - bodyX - 4, 28);
+        move(m_theme, controlsX, appearanceY + 45, right - controlsX - 14, 160);
+        move(m_language, controlsX, appearanceY + 90, right - controlsX - 14, 160);
+        const int section = appearanceY + 177;
+        move(m_generalHeadings[2], left, section, content, 28);
+        const int shortcutsHeight = std::clamp(m_jumpPage->ContentHeight() + 2, 136, 304);
+        move(m_jumpPage->Hwnd(), left, section + 32, content, shortcutsHeight);
+        bottom = section + 32 + shortcutsHeight;
+    } else if (m_page == 1) {
+        const int hintHeight = content < 480 ? 80 : 54;
+        move(m_hotkeyDecor.front(), left, 12, content, hintHeight);
+        const int listStart = 16 + hintHeight;
+        bottom = (std::max)(300, availableHeight - 16);
+        move(m_inputPage->Hwnd(), left, listStart, content, bottom - listStart);
+    } else if (m_page == 2) {
+        const bool wide = content >= 570;
+        const int listWidth = wide ? content / 3 : content;
+        const int detailsX = wide ? left + listWidth + 12 : left;
+        const int detailsY = wide ? 44 : 228;
+        const int detailsHeight = wide ? (std::max)(160, availableHeight - 174) : 192;
+        move(m_pluginHeadings[0], left, 14, listWidth, 26);
+        move(m_pluginList, left, 44, listWidth, wide ? detailsHeight : 96);
+        move(m_pluginHeadings[1], detailsX, detailsY - 30, right - detailsX, 26);
+        move(m_pluginDetails, detailsX, detailsY, right - detailsX, detailsHeight);
+        const HWND actions[] = {m_pluginSettings, m_pluginToggle, m_pluginUninstall, m_pluginCheckUpdates};
+        const HWND management[] = {m_pluginInstall, m_officialPlugins, m_thirdPartyPolicy};
+        const int columns = wide ? 4 : 2;
+        const int actionWidth = (content - 8 * (columns - 1)) / columns;
+        int y = detailsY + detailsHeight + 12;
+        for (int i = 0; i < 4; ++i)
+            move(actions[i], left + (i % columns) * (actionWidth + 8),
+                 !wide && i < 2 ? 152 : y, actionWidth, 32);
+        y += 44;
+        const int manageColumns = wide ? 3 : 1;
+        const int manageWidth = (content - 8 * (manageColumns - 1)) / manageColumns;
+        for (int i = 0; i < 3; ++i)
+            move(management[i], left + (i % manageColumns) * (manageWidth + 8),
+                 y + (i / manageColumns) * 40, manageWidth, 32);
+        bottom = y + (3 / manageColumns) * 40;
+    } else if (m_page == 3) {
+        move(m_aboutText, left, 16, content, 170);
+        bottom = 186;
+    } else if (m_page == 4) {
+        for (const auto &entry : m_controlBounds) {
+            const auto &bounds = entry.second;
+            move(entry.first, bounds.left - 20, bounds.top - 42, bounds.right - bounds.left, bounds.bottom - bounds.top);
+        }
+        bottom = 428;
+    } else {
+        bottom = (std::max)(240, availableHeight - 16);
+        move(m_interactionPage->Hwnd(), left, 12, content, bottom - 12);
     }
-    move(m_pluginList, 32, rowsY, listWidth, buttonsY - rowsY - 12);
-    move(m_pluginDetails, detailsX, rowsY, width - listWidth - 12, buttonsY - rowsY - 12);
-    move(m_pluginSettings, 32, buttonsY, 148, 32);
-    move(m_pluginToggle, 188, buttonsY, 98, 32);
-    move(m_pluginUninstall, 294, buttonsY, 85, 32);
-    move(m_pluginCheckUpdates, 504, buttonsY, 158, 32);
-    move(m_pluginInstall, 32, buttonsY + 38, 195, 32);
-    move(m_officialPlugins, 235, buttonsY + 38, 209, 32);
-    move(m_thirdPartyPolicy, 452, buttonsY + 38, 210, 32);
-    ::SetWindowPos(m_footer, HWND_TOP, 0, scale(viewHeight - 48), scale(viewWidth), scale(48), SWP_NOACTIVATE);
-    ::SetWindowPos(m_dirty, HWND_TOP, scale(16), scale(viewHeight - 40), scale((std::max)(0, viewWidth - 158)),
-                   scale(32), SWP_NOACTIVATE);
-    ::SetWindowPos(m_apply, HWND_TOP, scale(viewWidth - 126), scale(viewHeight - 40), scale(110), scale(32), SWP_NOACTIVATE);
-    if(m_inputPage)move(m_inputPage->Hwnd(),32,108,width,client.bottom-178);
-    if(m_jumpPage)move(m_jumpPage->Hwnd(),32,263,width,client.bottom-333);
-    if(m_interactionPage)move(m_interactionPage->Hwnd(),32,58,width,client.bottom-128);
-    ::InvalidateRect(m_hwnd, nullptr, TRUE);
+    m_contentWidth = width;
+    m_contentHeight = bottom + 16;
+    PositionPage();
 }
 
 void SettingsWindow::SelectPage(int page) {
     if (page < 0 || page >= TabCtrl_GetItemCount(m_tab)) return;
+    if (m_page != page) m_scrollX = m_scrollY = m_wheelRemainder = 0;
     m_page = page;
     TabCtrl_SetCurSel(m_tab, page);
     const bool general = page == 0, hotkeys = page == 1, plugins = page == 2, about = page == 3;
@@ -499,6 +672,7 @@ void SettingsWindow::SelectPage(int page) {
     for (HWND hwnd : m_pluginHeadings) ShowControl(hwnd, plugins);
     for (HWND hwnd : m_hotkeyDecor) ShowControl(hwnd, hotkeys);
     ShowControl(m_aboutText, about);
+    LayoutControls();
     ::InvalidateRect(m_tab, nullptr, TRUE);
     ::InvalidateRect(m_hwnd, nullptr, TRUE);
 }
@@ -523,7 +697,18 @@ void SettingsWindow::RefreshPluginList() {
     const int oldSelection = static_cast<int>(::SendMessageW(m_pluginList, LB_GETCURSEL, 0, 0));
     const std::wstring selectedId = oldSelection >= 0 && oldSelection < static_cast<int>(m_plugins.size()) ? m_plugins[oldSelection].id : L"";
     ::SendMessageW(m_pluginList, LB_RESETCONTENT, 0, 0); m_plugins = m_services.getPlugins ? m_services.getPlugins() : std::vector<SettingsPluginItem>{};
-    for (const auto& p : m_plugins) { const std::wstring text = p.name + L"  v" + p.version + L"  — " + p.status; ::SendMessageW(m_pluginList, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(text.c_str())); }
+    const auto dc = ::GetDC(m_pluginList);
+    const auto font = dc && m_font ? ::SelectObject(dc, m_font) : nullptr;
+    LONG extent = 0;
+    for (const auto &plugin : m_plugins) {
+        ::SendMessageW(m_pluginList, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(plugin.name.c_str()));
+        SIZE text{};
+        if (dc && ::GetTextExtentPoint32W(dc, plugin.name.c_str(), static_cast<int>(plugin.name.size()), &text))
+            extent = (std::max)(extent, text.cx + 12);
+    }
+    if (font) ::SelectObject(dc, font);
+    if (dc) ::ReleaseDC(m_pluginList, dc);
+    ::SendMessageW(m_pluginList, LB_SETHORIZONTALEXTENT, extent, 0);
     int selection = m_plugins.empty() ? -1 : 0;
     for (size_t i = 0; i < m_plugins.size(); ++i) if (m_plugins[i].id == selectedId) selection = static_cast<int>(i);
     ::SendMessageW(m_pluginList, LB_SETCURSEL, selection, 0);
@@ -596,6 +781,7 @@ void SettingsWindow::RefreshDirtyState() {
     ShowControl(m_dirty, changed);
     ShowControl(m_apply, editablePage || changed);
     SetText(m_dirty, UiText(L"Unsaved changes", L"有未应用的更改"));
+    LayoutControls();
     ::EnableWindow(m_apply, changed);
 }
 
@@ -614,6 +800,7 @@ bool SettingsWindow::ApplySettings() {
         m_controlBounds.clear();
         m_inputPage.reset(); m_jumpPage.reset(); m_interactionPage.reset();
         while (HWND child = ::GetWindow(m_hwnd, GW_CHILD)) ::DestroyWindow(child);
+        m_tab = m_apply = m_viewport = m_pageContent = nullptr;
         m_generalDecor.clear(); m_hotkeyDecor.clear(); m_visualControls.clear();
         m_generalHeadings.clear(); m_pluginHeadings.clear();
         m_scrollX = m_scrollY = 0;
@@ -624,7 +811,8 @@ bool SettingsWindow::ApplySettings() {
     }
     RefreshFromServices();
     m_palette = GetDesktopPalette();
-    ::InvalidateRect(m_hwnd, nullptr, TRUE);
+    ApplyUiFont();
+    ::RedrawWindow(m_hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
     if (!error.empty())
         ::MessageBoxW(m_hwnd, error.c_str(), UiText(L"Nskry Settings", L"Nskry 设置"), MB_ICONWARNING);
     return true;

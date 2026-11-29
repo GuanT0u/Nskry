@@ -353,18 +353,15 @@ LRESULT CALLBACK RangeProcedure(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             auto memory = CreateCompatibleDC(dc);
             auto bitmap = CreateCompatibleBitmap(dc, client.right, client.bottom);
             auto old = SelectObject(memory, bitmap);
-            FillRect(memory, &client, HBRUSH(COLOR_WINDOW + 1));
+            const auto colors = nskry::plugin_ui::Colors(nskry::plugin_ui::preferences.theme);
+            FillRect(memory, &client, nskry::plugin_ui::Brush(memory, colors.window));
             RECT track{left, 10, right, 24};
-            auto gray = CreateSolidBrush(RGB(160, 160, 160));
-            FillRect(memory, &track, gray);
-            DeleteObject(gray);
+            FillRect(memory, &track, nskry::plugin_ui::Brush(memory, colors.border));
             RECT selected{a, 10, b, 24};
-            auto blue = CreateSolidBrush(RGB(40, 140, 220));
-            FillRect(memory, &selected, blue);
-            DeleteObject(blue);
+            FillRect(memory, &selected, nskry::plugin_ui::Brush(memory, colors.accent));
             for (int x : {a, b}) {
                 RECT handle{x - 5, 3, x + 5, 31};
-                FillRect(memory, &handle, HBRUSH(COLOR_BTNTEXT + 1));
+                FillRect(memory, &handle, nskry::plugin_ui::Brush(memory, colors.text));
             }
             BitBlt(dc, 0, 0, client.right, client.bottom, memory, 0, 0, SRCCOPY);
             SelectObject(memory, old);
@@ -1098,6 +1095,7 @@ bool ShowControl(RECT region) {
     pendingExport = -1;
     LayoutControl();
     closePromptActive = false;
+    nskry::desktop_style::StyleButtons(window, nskry::plugin_ui::preferences.theme, 2, 3);
     nskry::plugin_ui::AttachTabNavigation(window);
     ShowWindow(window, SW_SHOWNOACTIVATE);
     if (!SetTimer(window, Poll, 250, nullptr)) {

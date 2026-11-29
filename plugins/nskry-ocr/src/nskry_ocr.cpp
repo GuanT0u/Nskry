@@ -253,8 +253,13 @@ LRESULT CALLBACK ProgressProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
         for (HWND child : {label, button}) if (child)
             ::SendMessageW(child, WM_SETFONT, reinterpret_cast<WPARAM>(::GetStockObject(DEFAULT_GUI_FONT)), TRUE);
         if(button)::SetWindowSubclass(button,OcrInputRelay,1,DWORD_PTR(hwnd));
+        nskry::desktop_style::StyleButtons(hwnd, nskry::plugin_ui::preferences.theme);
         return 0;
     }
+    if (message == WM_ERASEBKGND)
+        return nskry::plugin_ui::Background(hwnd, wp, nskry::plugin_ui::preferences.theme);
+    if (message == WM_CTLCOLORSTATIC)
+        return nskry::plugin_ui::ControlColors(wp, nskry::plugin_ui::preferences.theme);
     if (message == WM_CLOSE || (message == WM_COMMAND && LOWORD(wp) == kCancelOcrId) ||
         ((message == WM_KEYDOWN || message==WM_SYSKEYDOWN) && nskry::input::PluginMatches(L"cancel",L"Esc",UINT(wp)))) {
         uint64_t expected = static_cast<uint64_t>(::GetWindowLongPtrW(hwnd, GWLP_USERDATA));
@@ -474,6 +479,7 @@ private:
         for(HWND child:{m_zoomOutButton,m_zoomInButton,m_highlightButton,m_editButton,m_copyButton,m_saveButton,m_rotateButton,m_engineButton,m_translateButton,m_copyTextButton})
             if(child)::SetWindowSubclass(child,OcrInputRelay,1,DWORD_PTR(m_hwnd));
         if(m_textEdit)::SetWindowSubclass(m_textEdit,OcrInputRelay,2,DWORD_PTR(m_hwnd));
+        nskry::desktop_style::StyleButtons(m_hwnd, nskry::plugin_ui::preferences.theme, kCopyAllId);
         nskry::plugin_ui::AttachTabNavigation(m_hwnd);
         LayoutControls();
         UpdateTranslationButton();

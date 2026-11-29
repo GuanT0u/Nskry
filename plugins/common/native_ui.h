@@ -1,22 +1,10 @@
 #pragma once
-#include "nskry_ui_preferences.h"
+#include "nskry_desktop_style.h"
 #include <commctrl.h>
 
 namespace nskry::plugin_ui {
-struct NativeColors {
-    COLORREF window{}, panel{}, text{}, border{};
-};
-
-inline NativeColors Colors(NskryUiTheme theme) noexcept {
-    HIGHCONTRASTW contrast{sizeof(contrast)};
-    if (::SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(contrast), &contrast, 0) &&
-        (contrast.dwFlags & HCF_HIGHCONTRASTON))
-        return {::GetSysColor(COLOR_WINDOW), ::GetSysColor(COLOR_WINDOW),
-                ::GetSysColor(COLOR_WINDOWTEXT), ::GetSysColor(COLOR_WINDOWTEXT)};
-    return theme == NSKRY_UI_THEME_DARK
-        ? NativeColors{RGB(32,32,32), RGB(43,43,43), RGB(245,245,245), RGB(131,131,131)}
-        : NativeColors{RGB(247,247,247), RGB(255,255,255), RGB(32,32,32), RGB(115,115,115)};
-}
+using NativeColors = desktop_style::Palette;
+inline NativeColors Colors(NskryUiTheme theme) noexcept { return desktop_style::Colors(theme); }
 
 inline HBRUSH Brush(HDC dc, COLORREF color) noexcept {
     ::SetDCBrushColor(dc, color);

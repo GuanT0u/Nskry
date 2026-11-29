@@ -211,6 +211,7 @@ private:
         if (!m_directionLabel || !m_direction || !m_start || !m_autoLeft || !m_autoButton ||
             !m_copy || !m_edit || !m_close || !m_virtualCursorButton || !m_status || !LayoutPanel(dpi))
             return false;
+        nskry::desktop_style::StyleButtons(m_panel, m_theme, kCopyButton);
         const auto preferences = LoadScrollPreferences();
         int preferredItem = 0;
         for (const auto axis : {ScrollAxis::Vertical, ScrollAxis::Horizontal}) {
@@ -847,6 +848,7 @@ extern "C" NSKRY_API int32_t NSKRY_CALL nskry_plugin_show_settings_v1(HWND owner
                 const auto options = LoadScrollPreferences();
                 ::SendDlgItemMessageW(dialog, IDC_SCROLL_DIRECTION, CB_SETCURSEL, options.axis == ScrollAxis::Horizontal, 0);
                 ::CheckDlgButton(dialog, IDC_SCROLL_VIRTUAL_CURSOR, options.virtualCursor ? BST_CHECKED : BST_UNCHECKED);
+                nskry::desktop_style::StyleButtons(dialog, nskry::plugin_ui::preferences.theme, IDOK);
                 return TRUE;
             }
             if (message != WM_COMMAND) return FALSE;

@@ -45,22 +45,27 @@ InputPage::InputPage(HWND parent, std::vector<ShortcutDefinition> definitions, b
         return w;
     };
     int y = 8;
+    const auto belongs = [jumps](const ShortcutDefinition& definition, int section) {
+        const int group = definition.pluginId.empty() ? 0 : definition.official ? 1 : 2;
+        return group == section && (!jumps || definition.generalJump);
+    };
     for (int section = 0; section < 3; ++section) {
+        if (std::none_of(definitions.begin(), definitions.end(), [&](const auto& row) { return belongs(row, section); }))
+            continue;
         m_headings.push_back({create(L"STATIC",
                                      section == 0   ? UiText(L"General / Core", L"常规／核心")
                                      : section == 1 ? UiText(L"Official plugin profiles", L"官方插件")
                                                     : UiText(L"Third-party plugins", L"第三方插件"),
                                      0, 0),
-                              y});
+                              y, m_rows.size()});
         y += 32;
         std::wstring last;
         for (auto &definition : definitions) {
-            const int group = definition.pluginId.empty() ? 0 : definition.official ? 1 : 2;
-            if (group != section || (jumps && !definition.generalJump))
+            if (!belongs(definition, section))
                 continue;
             if (!definition.pluginId.empty() && last != definition.pluginId) {
                 last = definition.pluginId;
-                m_headings.push_back({create(L"STATIC", definition.pluginName, 0, 0), y});
+                m_headings.push_back({create(L"STATIC", definition.pluginName, 0, 0), y, m_rows.size()});
                 y += 26;
             }
             Row row;
@@ -71,7 +76,7 @@ InputPage::InputPage(HWND parent, std::vector<ShortcutDefinition> definitions, b
         }
         y += 10;
     }
-    m_height = y;
+    m_height = m_baseHeight = y;
     Layout();
 }
 InputPage::~InputPage() {
@@ -84,10 +89,10 @@ void InputPage::CreateRow(size_t i) {
     auto create = [&](const wchar_t *cls, const std::wstring &text, DWORD flags, int id) {
         HWND w = CreateWindowExW(0, cls, text.c_str(), WS_CHILD | WS_VISIBLE | flags, 0, 0, 10, 10, m_hwnd,
                                  HMENU(INT_PTR(id)), nullptr, nullptr);
-        SendMessageW(w, WM_SETFONT, WPARAM(GetStockObject(DEFAULT_GUI_FONT)), FALSE);
+        SendMessageW(w, WM_SETFONT, WPARAM(m_font ? m_font : GetStockObject(DEFAULT_GUI_FONT)), FALSE);
         return w;
     };
-    row.label = create(L"STATIC", row.definition.label, 0, 0);
+    row.label = create(L"STATIC", row.definition.label, SS_NOPREFIX, 0);
     if (!m_values.contains(row.definition.id))
         m_values[row.definition.id] = row.definition.defaultShortcut;
     const auto &value = m_values[row.definition.id];
@@ -104,6 +109,10 @@ void InputPage::CreateRow(size_t i) {
         SetWindowLongPtrW(row.type, GWLP_USERDATA, LONG_PTR(i + 1));
         SetWindowLongPtrW(row.remove, GWLP_USERDATA, LONG_PTR(i + 1));
     }
+    const auto theme = DesktopUiPreferences().theme;
+    desktop_style::StyleButton(row.record, theme);
+    desktop_style::StyleButton(row.type, theme);
+    desktop_style::StyleButton(row.remove, theme);
 }
 void InputPage::ReleaseRow(size_t i) {
     TypeDone(i);
@@ -203,15 +212,19 @@ void InputPage::Layout() {
     r.right = ::MulDiv(r.right, 96, units);
     r.bottom = ::MulDiv(r.bottom, 96, units);
     const int w = r.right;
+    m_extraRowHeight = !m_jumps && w < 616 ? 30 : 0;
+    m_height = m_baseHeight + static_cast<int>(m_rows.size()) * m_extraRowHeight;
+    m_scroll = std::clamp(m_scroll, 0, (std::max)(0, m_height - static_cast<int>(r.bottom)));
     SCROLLINFO si{
         sizeof(si), SIF_RANGE | SIF_PAGE | SIF_POS, 0, (std::max)(0, m_height - 1), UINT((std::max)(0L, r.bottom)),
         m_scroll};
     SetScrollInfo(m_hwnd, SB_VERT, &si, TRUE);
     for (auto h : m_headings)
-        move(h.hwnd, nullptr, 8, h.y - m_scroll, (std::max)(1, w - 16), 24, SWP_NOZORDER | SWP_NOACTIVATE);
+        move(h.hwnd, nullptr, 8, h.y + static_cast<int>(h.rowsBefore) * m_extraRowHeight - m_scroll, (std::max)(1, w - 16), 24, SWP_NOZORDER | SWP_NOACTIVATE);
     for (size_t i = 0; i < m_rows.size(); ++i) {
         auto &row = m_rows[i];
-        const bool visible = row.y + 52 >= m_scroll && row.y <= m_scroll + r.bottom + 52;
+        const int top = RowTop(i);
+        const bool visible = top + 52 + m_extraRowHeight >= m_scroll && top <= m_scroll + r.bottom + 52;
         if (!visible) {
             if (row.label)
                 ReleaseRow(i);
@@ -219,20 +232,25 @@ void InputPage::Layout() {
         }
         if (!row.label)
             CreateRow(i);
-        const int y = row.y - m_scroll;
+        const int y = top - m_scroll;
         if (m_jumps) {
             ShowWindow(row.label, SW_HIDE);
             ShowWindow(row.display, SW_HIDE);
             move(row.record, nullptr, 16, y, (std::max)(1, w - 32), 34, SWP_NOZORDER | SWP_NOACTIVATE);
         } else {
-            const int labelW = (std::max)(140, w - 470), valueX = labelW + 14, valueW = 170,
-                      buttonsX = valueX + valueW + 6;
-            move(row.label, nullptr, 8, y, labelW, 44, SWP_NOZORDER | SWP_NOACTIVATE);
+            const bool compact = m_extraRowHeight != 0;
+            const int labelW = compact ? w - 16 : (std::max)(140, w - 470);
+            const int valueX = compact ? 8 : labelW + 14;
+            const int commandY = compact ? y + 38 : y;
+            const int buttonWidth = compact ? (std::max)(42, (w - 104) / 3) : 72;
+            const int valueW = compact ? (std::max)(58, w - 32 - 3 * buttonWidth) : 170;
+            const int buttonsX = valueX + valueW + 6;
+            move(row.label, nullptr, 8, y, labelW, compact ? 38 : 44, SWP_NOZORDER | SWP_NOACTIVATE);
             for (HWND c : {row.display, row.edit})
-                move(c, nullptr, valueX, y, valueW, 30, SWP_NOZORDER | SWP_NOACTIVATE);
-            move(row.record, nullptr, buttonsX, y, 96, 30, SWP_NOZORDER | SWP_NOACTIVATE);
-            move(row.type, nullptr, buttonsX + 100, y, 64, 30, SWP_NOZORDER | SWP_NOACTIVATE);
-            move(row.remove, nullptr, buttonsX + 168, y, 66, 30, SWP_NOZORDER | SWP_NOACTIVATE);
+                move(c, nullptr, valueX, commandY, valueW, 32, SWP_NOZORDER | SWP_NOACTIVATE);
+            move(row.record, nullptr, buttonsX, commandY, buttonWidth, 32, SWP_NOZORDER | SWP_NOACTIVATE);
+            move(row.type, nullptr, buttonsX + buttonWidth + 4, commandY, buttonWidth, 32, SWP_NOZORDER | SWP_NOACTIVATE);
+            move(row.remove, nullptr, buttonsX + 2 * (buttonWidth + 4), commandY, buttonWidth, 32, SWP_NOZORDER | SWP_NOACTIVATE);
         }
     }
     InvalidateRect(m_hwnd, nullptr, FALSE);
@@ -248,10 +266,25 @@ void InputPage::Scroll(int offset) {
     m_scroll = std::clamp(offset, 0, (std::max)(0, m_height - int(r.bottom)));
     Layout();
 }
+void InputPage::EnsureVisible(HWND control) {
+    if (!control || ::GetParent(control) != m_hwnd) return;
+    RECT bounds{}, client{};
+    ::GetWindowRect(control, &bounds);
+    ::MapWindowPoints(HWND_DESKTOP, m_hwnd, reinterpret_cast<POINT*>(&bounds), 2);
+    ::GetClientRect(m_hwnd, &client);
+    const int delta = bounds.top < 0 ? bounds.top : bounds.bottom > client.bottom ? bounds.bottom - client.bottom : 0;
+    if (delta) Scroll(m_scroll + ::MulDiv(delta, 96, ::GetDpiForWindow(m_hwnd)));
+}
+
+void InputPage::SetHeadingFont(HFONT font) {
+    for (const auto& heading : m_headings)
+        ::SendMessageW(heading.hwnd, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
+}
+
 void InputPage::Jump(const std::wstring &id) {
     for (size_t i = 0; i < m_rows.size(); ++i)
         if (m_rows[i].definition.id == id) {
-            Scroll(m_rows[i].y - 16);
+            Scroll(RowTop(i) - 16);
             if (m_flashRow >= 0 && m_rows[m_flashRow].label)
                 InvalidateRect(m_rows[m_flashRow].label, nullptr, TRUE);
             m_flashRow = int(i);
@@ -290,6 +323,7 @@ LRESULT CALLBACK InputPage::EditProc(HWND w, UINT m, WPARAM p, LPARAM l, UINT_PT
 }
 LRESULT InputPage::Handle(UINT m, WPARAM p, LPARAM l) {
     switch (m) {
+    case WM_SETFONT: m_font = reinterpret_cast<HFONT>(p); return 0;
     case WM_SIZE:
         Scroll(m_scroll);
         return 0;
@@ -402,14 +436,29 @@ LRESULT InputPage::Handle(UINT m, WPARAM p, LPARAM l) {
                 InvalidateRect(label, nullptr, TRUE);
         }
         return 0;
-    case WM_CTLCOLORSTATIC:
+    case WM_ERASEBKGND: {
+        RECT client{};
+        ::GetClientRect(m_hwnd, &client);
+        const auto dc = reinterpret_cast<HDC>(p);
+        ::SetDCBrushColor(dc, GetDesktopPalette().window);
+        ::FillRect(dc, &client, static_cast<HBRUSH>(::GetStockObject(DC_BRUSH)));
+        return TRUE;
+    }
+    case WM_CTLCOLOREDIT:
+    case WM_CTLCOLORSTATIC: {
+        const auto palette = GetDesktopPalette();
         if (m_flashRow >= 0 && (m_flashPhase % 2) == 0 && HWND(l) == m_rows[m_flashRow].label) {
-            SetTextColor(HDC(p), RGB(0, 65, 150));
-            SetBkColor(HDC(p), RGB(222, 237, 255));
-            SetDCBrushColor(HDC(p), RGB(222, 237, 255));
+            SetTextColor(HDC(p), palette.onAccent);
+            SetBkColor(HDC(p), palette.accent);
+            SetDCBrushColor(HDC(p), palette.accent);
             return LRESULT(GetStockObject(DC_BRUSH));
         }
-        break;
+        const COLORREF background = m == WM_CTLCOLOREDIT ? palette.panel : palette.window;
+        SetTextColor(HDC(p), palette.text);
+        SetBkColor(HDC(p), background);
+        SetDCBrushColor(HDC(p), background);
+        return LRESULT(GetStockObject(DC_BRUSH));
+    }
     }
     return DefWindowProcW(m_hwnd, m, p, l);
 }

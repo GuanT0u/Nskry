@@ -164,6 +164,7 @@ LRESULT LongImageCropWindow::HandleMessage(HWND hwnd, UINT message, WPARAM wp, L
     case WM_SETTINGCHANGE:
     case WM_SYSCOLORCHANGE:
         m_palette = GetDesktopPalette();
+        desktop_style::StyleButtons(hwnd, DesktopUiPreferences().theme, kApplyId, kConfirmCutId);
         ::SetWindowTextW(hwnd, UiText(L"Nskry — Image editor", L"Nskry — 图片编辑"));
         RefreshLabels();
         ::InvalidateRect(hwnd, nullptr, TRUE);
@@ -199,6 +200,7 @@ LRESULT LongImageCropWindow::HandleMessage(HWND hwnd, UINT message, WPARAM wp, L
             !m_copyButton || !m_saveButton ||
             (!m_imageActions.empty() && !m_imageActionButton)) return -1;
         RefreshFont();
+        desktop_style::StyleButtons(hwnd, DesktopUiPreferences().theme, kApplyId, kConfirmCutId);
         RefreshLabels();
         LayoutControls();
         return 0;
@@ -230,8 +232,13 @@ LRESULT LongImageCropWindow::HandleMessage(HWND hwnd, UINT message, WPARAM wp, L
             return static_cast<HBRUSH>(::GetStockObject(DC_BRUSH));
         };
         const bool pressed = (item.itemState & ODS_SELECTED) != 0;
-        ::FillRect(item.hDC, &item.rcItem, fill(pressed ? m_palette.accent : m_palette.panel));
-        ::FrameRect(item.hDC, &item.rcItem, fill(m_palette.border));
+        ::FillRect(item.hDC, &item.rcItem, fill(m_palette.window));
+        {
+            Gdiplus::Graphics surface(item.hDC);
+            surface.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+            PaintRoundedPanel(surface, item.rcItem, Dip(desktop_style::ControlRadius),
+                              pressed ? m_palette.accent : m_palette.panel, m_palette.border);
+        }
         const COLORREF foreground = item.itemState & ODS_DISABLED ? m_palette.secondary
             : pressed ? m_palette.onAccent : m_palette.text;
         const UINT dpi = ::GetDpiForWindow(hwnd);

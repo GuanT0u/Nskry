@@ -48,11 +48,12 @@ public:
     SettingsWindow(SettingsWindowServices services, std::function<void()> onClosed);
     ~SettingsWindow();
     void Show(HWND owner);
-    bool HandleTab(const MSG &message);
+    bool HandleInput(const MSG &message);
 
 private:
     friend struct SettingsWindowTestAccess;
     static LRESULT CALLBACK WndProc(HWND, UINT, WPARAM, LPARAM);
+    static LRESULT CALLBACK PageProc(HWND, UINT, WPARAM, LPARAM);
     LRESULT HandleMessage(UINT msg, WPARAM wp, LPARAM lp);
     void CreateControls();
     void SelectPage(int page);
@@ -68,8 +69,12 @@ private:
     UserSettings ReadSettingsDraft(bool commit = false) const;
     void RefreshDirtyState();
     void ApplyUiFont();
-    void PaintBackground(HDC dc) const;
-    void PaintTab(const DRAWITEMSTRUCT &item) const;
+    void PaintBackground(HWND surface, HDC dc) const;
+    void PositionPage();
+    bool RouteWheel(const MSG &message);
+    static LRESULT CALLBACK NavigationProc(HWND, UINT, WPARAM, LPARAM, UINT_PTR, DWORD_PTR);
+    void PaintNavigation(HWND window, HDC dc) const;
+    void PaintTab(HDC dc, RECT bounds, int index, bool focused) const;
     void ScrollSettings(int bar, int request);
     void ToggleSelectedPlugin();
     void UninstallSelectedPlugin();
@@ -88,7 +93,7 @@ private:
     SettingsWindowServices m_services;
     std::function<void()> m_onClosed;
     HWND m_hwnd{};
-    HWND m_tab{};
+    HWND m_tab{}, m_viewport{}, m_pageContent{};
     HWND m_runAtStartup{}, m_notifications{}, m_theme{}, m_language{};
     HWND m_hideMonitor{};
     HWND m_shadowEnabled{}, m_shadowPreset{}, m_cornersEnabled{}, m_cornerPreset{}, m_cornerMode{};
@@ -106,7 +111,9 @@ private:
     bool m_hasDraft{};
     HFONT m_font{}, m_headingFont{};
     DesktopPalette m_palette = GetDesktopPalette();
-    int m_scrollX{}, m_scrollY{};
+    int m_scrollX{}, m_scrollY{}, m_contentWidth{}, m_contentHeight{};
+    int m_wheelRemainder{};
+    RECT m_generalCards[2]{};
     std::vector<std::pair<HWND, RECT>> m_controlBounds;
     int m_page = 0;
     bool m_closed = false;

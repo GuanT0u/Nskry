@@ -72,7 +72,8 @@ InteractionPage::InteractionPage(HWND parent) {
             20 + i, y,
             {UiText(L"Arrow", L"箭头"), UiText(L"Cross", L"十字"), UiText(L"Hand", L"手形"), UiText(L"Move", L"移动"), UiText(L"Horizontal resize", L"横向调整大小"), UiText(L"Vertical resize", L"竖向调整大小"), UiText(L"Custom .cur / .ani", L"自定义 .cur／.ani")});
         control(L"BUTTON", UiText(L"Choose cursor...", L"选择光标…"), 30 + i, 16, y + 34, 220, 30, BS_PUSHBUTTON | WS_TABSTOP);
-        m_files[i] = control(L"STATIC", L"", 0, 260, y + 38, 330, 30);
+        m_files[i] = control(L"EDIT", L"", 0, 260, y + 34, 330, 30,
+                             ES_READONLY | ES_AUTOHSCROLL | WS_TABSTOP | WS_BORDER);
     }
     control(L"BUTTON", UiText(L"Reset input appearance", L"重置输入外观"), 50, 16, 846, 260, 30, BS_PUSHBUTTON | WS_TABSTOP);
     Load({});
@@ -165,6 +166,24 @@ LRESULT InteractionPage::Handle(UINT m, WPARAM p, LPARAM l) {
     case WM_SIZE:
         Scroll(m_scroll);
         return 0;
+    case WM_ERASEBKGND: {
+        RECT client{};
+        ::GetClientRect(m_hwnd, &client);
+        auto dc = reinterpret_cast<HDC>(p);
+        ::SetDCBrushColor(dc, GetDesktopPalette().window);
+        ::FillRect(dc, &client, static_cast<HBRUSH>(::GetStockObject(DC_BRUSH)));
+        return TRUE;
+    }
+    case WM_CTLCOLORSTATIC:
+    case WM_CTLCOLOREDIT: {
+        const auto palette = GetDesktopPalette();
+        const bool field = std::find(std::begin(m_files), std::end(m_files), reinterpret_cast<HWND>(l)) != std::end(m_files);
+        const auto color = field ? palette.panel : palette.window;
+        ::SetBkColor(reinterpret_cast<HDC>(p), color);
+        ::SetTextColor(reinterpret_cast<HDC>(p), palette.text);
+        ::SetDCBrushColor(reinterpret_cast<HDC>(p), color);
+        return reinterpret_cast<LRESULT>(::GetStockObject(DC_BRUSH));
+    }
     case WM_MOUSEWHEEL:
         Scroll(m_scroll - GET_WHEEL_DELTA_WPARAM(p) / WHEEL_DELTA * 100);
         return 0;

@@ -166,7 +166,7 @@ LRESULT SelectionWindow::HandleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
         if (m_state == State::Selected && HitTest(GET_X_LPARAM(lp), GET_Y_LPARAM(lp)) != HitZone::Toolbar) {
             CommitTextEdit();
             const POINT local{GET_X_LPARAM(lp) - m_finalRect.left, GET_Y_LPARAM(lp) - m_finalRect.top};
-            if (auto text = m_annotationEngine.SelectTextAt(local, ::MulDiv(3, m_toolbarDpi, 96))) {
+            if (auto text = m_annotationEngine.SelectTextAt(local, ::MulDiv(desktop_style::ToolbarInset, m_toolbarDpi, 96))) {
                 const POINT image = text->position;
                 OpenTextEdit({m_finalRect.left + image.x, m_finalRect.top + image.y}, image, std::move(text));
                 return 0;
@@ -918,8 +918,8 @@ void SelectionWindow::DrawToolbar(HDC hdc) {
     ::SetBkMode(hdc, TRANSPARENT);
 
     const auto &palette = m_toolbarPalette;
-    const int inset = ::MulDiv(3, m_toolbarDpi, 96);
-    const int radius = ::MulDiv(10, m_toolbarDpi, 96);
+    const int inset = ::MulDiv(desktop_style::ToolbarInset, m_toolbarDpi, 96);
+    const int radius = ::MulDiv(desktop_style::ToolbarRadius, m_toolbarDpi, 96);
     {
         Gdiplus::Graphics surface(hdc);
         surface.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);

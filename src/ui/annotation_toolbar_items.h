@@ -21,6 +21,10 @@ struct AnnotationToolbarItem {
         if (action == AnnotationAction::ToggleShapes) return EditorIcon::Shapes;
         if (action == AnnotationAction::Undo) return EditorIcon::Undo;
         if (action == AnnotationAction::Redo) return EditorIcon::Redo;
+        if (action == AnnotationAction::Done) return EditorIcon::Check;
+        if (action == AnnotationAction::Cancel) return EditorIcon::Close;
+        if (action == AnnotationAction::Copy) return EditorIcon::Copy;
+        if (action == AnnotationAction::Save) return EditorIcon::Save;
         return IconForTool(tool);
     }
 };
