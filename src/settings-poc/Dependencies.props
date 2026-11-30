@@ -1,0 +1,10 @@
+<Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <Import Project="$(SettingsPackages)Microsoft.Windows.SDK.BuildTools.10.0.26100.4654\build\Microsoft.Windows.SDK.BuildTools.props" />
+  <Import Project="$(SettingsPackages)Microsoft.Windows.CppWinRT.3.0.260715.1\build\native\Microsoft.Windows.CppWinRT.props" />
+  <Import Project="$(SettingsPackages)Microsoft.WindowsAppSDK.WinUI.2.7.0\build\native\Microsoft.WindowsAppSDK.WinUI.props" />
+  <Import Project="$(SettingsPackages)Microsoft.WindowsAppSDK.Runtime.2.7.0\build\native\Microsoft.WindowsAppSDK.Runtime.props" />
+  <Import Project="$(SettingsPackages)Microsoft.WindowsAppSDK.Foundation.2.7.0\build\native\Microsoft.WindowsAppSDK.Foundation.props" />
+  <Import Project="$(SettingsPackages)Microsoft.WindowsAppSDK.InteractiveExperiences.2.7.0\build\native\Microsoft.WindowsAppSDK.InteractiveExperiences.props" />
+  <Import Project="$(SettingsPackages)Microsoft.WindowsAppSDK.Base.2.7.0\build\native\Microsoft.WindowsAppSDK.Base.props" />
+  <Import Project="$(SettingsPackages)Microsoft.Windows.SDK.BuildTools.MSIX.1.7.251221100\build\Microsoft.Windows.SDK.BuildTools.MSIX.props" />
+</Project>
