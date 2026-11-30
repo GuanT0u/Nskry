@@ -1,6 +1,9 @@
 #include "core/hotkey_manager.h"
 #include "core/input_settings.h"
 #include "core/settings_service.h"
+#include "core/settings_client.h"
+#include "core/settings_companion.h"
+#include "core/settings_endpoint.h"
 #include "core/json.h"
 #include <filesystem>
 #include <fstream>
@@ -11,6 +14,70 @@ bool Check(bool value, const char *name) {
     if (!value)
         std::cerr << name << '\n';
     return value;
+}
+
+int RunSettingsChild(const std::wstring& pipe) {
+    using namespace nskry;
+    using json::Value;
+    SettingsClient client;
+    if (!client.Connect(pipe)) return 1;
+    const auto settings = client.Call(L"GetSettings");
+    std::wstring revision;
+    const auto* snapshot = settings.Find(L"result");
+    if (!snapshot || !snapshot->GetString(L"revision", revision)) return 2;
+    const auto rejection = client.Call(L"ApplySettings", Value(Value::Object{
+        {L"revision", Value(revision)}, {L"shortcuts", Value(Value::Object{
+            {L"core.monitor", Value(std::wstring(L"Ctrl+C"))}})}}));
+    std::wstring code;
+    const auto* error = rejection.Find(L"error");
+    if (!error || !error->GetString(L"code", code) || code != L"applyFailed") return 3;
+    const auto plugins = client.Call(L"ListInstalledPlugins");
+    if (!plugins.Find(L"result") || !plugins.Find(L"result")->IsArray()) return 4;
+    if (!client.Call(L"Ready").Find(L"result")) return 5;
+    if (!client.Call(L"BeginHotkeyCapture").Find(L"result")) return 6;
+    // Do not send EndHotkeyCapture. Core must restore the lease on disconnect.
+    ExitProcess(17);
+}
+
+bool VerifyProcessIsolation(nskry::SettingsService& service) {
+    using namespace nskry;
+    constexpr UINT RequestMessage = WM_APP + 11, ClosedMessage = WM_APP + 12;
+    const HWND owner = CreateWindowExW(0, L"STATIC", L"Settings pipe test", 0, 0, 0, 0, 0,
+                                       HWND_MESSAGE, nullptr, nullptr, nullptr);
+    if (!owner) return false;
+    struct Owner { HWND window; ~Owner() { DestroyWindow(window); } } ownerLifetime{owner};
+    SettingsCompanion companion(owner, RequestMessage, ClosedMessage);
+    std::vector<bool> recording;
+    SettingsEndpoint endpoint(service, CoreShortcuts, [] { return json::Value(json::Value::Array{}); },
+                               [&](bool active) { recording.push_back(active); });
+    std::wstring name(32768, L'\0');
+    const auto length = GetModuleFileNameW(nullptr, name.data(), static_cast<DWORD>(name.size()));
+    if (!length || length == name.size()) return false;
+    name.resize(length);
+    const auto old = service.Snapshot();
+    for (int iteration = 1; iteration <= 2; ++iteration) {
+        if (!Check(companion.Open(name) && companion.Open(name), "launch and coalesce Settings child")) return false;
+        bool closed = false;
+        const auto deadline = GetTickCount64() + 7000;
+        while (!closed && GetTickCount64() < deadline) {
+            MSG message{};
+            if (!PeekMessageW(&message, owner, RequestMessage, ClosedMessage, PM_REMOVE)) {
+                Sleep(1);
+                continue;
+            }
+            if (message.message == RequestMessage) {
+                if (const auto request = companion.TakeRequest()) companion.Reply(endpoint.Dispatch(*request));
+            } else {
+                endpoint.Disconnect();
+                if (!Check(!companion.HandleClosed(), "child handshake completed before disconnect")) return false;
+                closed = true;
+            }
+        }
+        if (!Check(closed && recording.size() == static_cast<size_t>(iteration * 2) &&
+                   recording[recording.size() - 2] && !recording.back(), "Core drops the hotkey recording lease after child loss"))
+            return false;
+    }
+    return Check(service.Snapshot().revision == old.revision, "invalid IPC edit does not alter persisted settings");
 }
 
 bool VerifySettingsService(nskry::HotkeyManager& hotkeys) {
@@ -56,10 +123,12 @@ bool VerifySettingsService(nskry::HotkeyManager& hotkeys) {
     ok &= Check(!service.Apply(draft, error, applied.revision) && service.Snapshot().settings == applied.settings &&
                    service.Snapshot().revision == applied.revision && commits == 1 &&
                    startupCalls == std::vector<bool>{true, false}, "save failure rolls back Core state and startup registration");
+    ok &= VerifyProcessIsolation(service);
     return ok;
 }
 } // namespace
-int wmain() {
+int wmain(int argc, wchar_t** argv) {
+    if (argc == 3 && std::wstring_view(argv[1]) == L"--pipe") return RunSettingsChild(argv[2]);
     using namespace nskry;
     using namespace input;
     bool ok = true;

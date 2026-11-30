@@ -19,12 +19,15 @@
 #include "core/plugin_registry.h"
 #include "core/settings_manager.h"
 #include "core/settings_service.h"
+#include "core/settings_companion.h"
+#include "core/settings_endpoint.h"
 #include "core/single_instance.h"
 #include "core/monitor_visibility_controller.h"
 #include <utility>
 
 // GDI+ for PNG saving (needs min/max workaround with NOMINMAX)
 #include <algorithm>
+#include <filesystem>
 #include <optional>
 namespace Gdiplus { using std::min; using std::max; }
 #include <gdiplus.h>
@@ -53,6 +56,9 @@ static std::unique_ptr<nskry::MonitorVisibilityController> g_monitorVisibility;
 static WPARAM g_monitorGeneration = 0;
 static std::unique_ptr<nskry::SelectionWindow>   g_selectionWindow;
 static std::unique_ptr<nskry::SettingsWindow>    g_settingsWindow;
+static std::unique_ptr<nskry::SettingsCompanion> g_settingsCompanion;
+static nskry::SettingsEndpoint*                   g_settingsEndpoint = nullptr;
+static std::wstring                               g_settingsCompanionPath;
 static std::unique_ptr<nskry::LongImageCropWindow> g_longImageEditor;
 static std::vector<std::unique_ptr<nskry::PinWindow>> g_pins;
 static nskry::SettingsWindowServices*             g_settingsServices = nullptr;
@@ -69,6 +75,8 @@ static constexpr UINT WM_USER_TRAY   = WM_USER + 1;
 static constexpr UINT WM_SETTINGS_CLOSED = WM_APP + 42;
 static constexpr UINT WM_LONG_IMAGE_EDITOR_CLOSED = WM_APP + 43;
 static constexpr UINT WM_PIN_CLOSED = WM_APP + 44;
+static constexpr UINT WM_SETTINGS_REQUEST = WM_APP + 45;
+static constexpr UINT WM_SETTINGS_COMPANION_CLOSED = WM_APP + 46;
 
 // ============================================================================
 // Forward declarations
@@ -77,6 +85,7 @@ static constexpr UINT WM_PIN_CLOSED = WM_APP + 44;
 static LRESULT CALLBACK MainWndProc(HWND, UINT, WPARAM, LPARAM);
 static void ShowSelectionOverlay(nskry::SelectionAction direct=nskry::SelectionAction::Cancel,std::wstring pluginId={});
 static void ShowSettings();
+static void ShowNativeSettings();
 static void OnSelectionComplete(nskry::SelectionAction action, nskry::SelectionResult result);
 static void StartPiP(HWND targetHwnd, nskry::CropRegion crop, RECT screenRegion, nskry::AnnotationEngine engine = {});
 static void CleanupPip();
@@ -375,6 +384,28 @@ int WINAPI wWinMain(
     };
     settingsServices.getOfficialPluginsPageUrl = [&settings]() { return settings.GetOfficialPluginsPageUrl(); };
     g_settingsServices = &settingsServices;
+    std::optional<nskry::SettingsEndpoint> settingsEndpoint;
+    if (pCmdLine && std::wstring_view(pCmdLine) == L"--settings-poc") {
+        std::wstring modulePath(32768, L'\0');
+        const auto length = ::GetModuleFileNameW(nullptr, modulePath.data(), static_cast<DWORD>(modulePath.size()));
+        if (length && length < modulePath.size()) {
+            modulePath.resize(length);
+            g_settingsCompanionPath = (std::filesystem::path(modulePath).parent_path() /
+                                       L"settings-poc" / L"Nskry.Settings.exe").wstring();
+            settingsEndpoint.emplace(configuration, AllShortcuts, [&settingsServices] {
+                using nskry::json::Value;
+                Value::Array plugins;
+                for (const auto& plugin : settingsServices.getPlugins())
+                    plugins.emplace_back(Value::Object{{L"id", Value(plugin.id)}, {L"name", Value(plugin.name)},
+                        {L"version", Value(plugin.version)}, {L"description", Value(plugin.description)},
+                        {L"enabled", Value(plugin.enabled)}, {L"status", Value(plugin.status)}});
+                return Value(std::move(plugins));
+            }, settingsServices.setRecording);
+            g_settingsEndpoint = &*settingsEndpoint;
+            g_settingsCompanion = std::make_unique<nskry::SettingsCompanion>(g_mainHwnd,
+                WM_SETTINGS_REQUEST, WM_SETTINGS_COMPANION_CLOSED);
+        }
+    }
 
     // System Tray Icon
     NOTIFYICONDATAW nid{};
@@ -415,6 +446,9 @@ int WINAPI wWinMain(
     }
 
     // Cleanup
+    g_settingsCompanion.reset();
+    if (g_settingsEndpoint) g_settingsEndpoint->Disconnect();
+    g_settingsEndpoint = nullptr;
     updateTask.Shutdown(); // Join/cancel before Registry/services or plugin shutdown.
     nskry::PluginManager::Instance().Shutdown();
     ::Shell_NotifyIconW(NIM_DELETE, &nid);
@@ -520,6 +554,24 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_SETTINGS_CLOSED:
         g_settingsWindow.reset();
         return 0;
+    case WM_SETTINGS_REQUEST:
+        if (g_settingsCompanion && g_settingsEndpoint) {
+            if (const auto request = g_settingsCompanion->TakeRequest()) {
+                try {
+                    g_settingsCompanion->Reply(g_settingsEndpoint->Dispatch(*request));
+                } catch (...) {
+                    g_settingsCompanion->Reply(nskry::settings_wire::Error(request->id,
+                        L"internalError", L"Unable to complete the settings request."));
+                }
+            }
+        }
+        return 0;
+    case WM_SETTINGS_COMPANION_CLOSED:
+        if (g_settingsCompanion && g_settingsEndpoint) {
+            g_settingsEndpoint->Disconnect();
+            if (g_settingsCompanion->HandleClosed()) ShowNativeSettings();
+        }
+        return 0;
     case WM_LONG_IMAGE_EDITOR_CLOSED:
         g_longImageEditor.reset();
         return 0;
@@ -570,6 +622,12 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 }
 
 static void ShowSettings() {
+    if (g_settingsWindow) return;
+    if (g_settingsCompanion && g_settingsCompanion->Open(g_settingsCompanionPath)) return;
+    ShowNativeSettings();
+}
+
+static void ShowNativeSettings() {
     if (!g_settingsServices || g_settingsWindow) return;
     g_settingsWindow = std::make_unique<nskry::SettingsWindow>(*g_settingsServices, []() {
         ::PostMessageW(g_mainHwnd, WM_SETTINGS_CLOSED, 0, 0);
