@@ -18,6 +18,7 @@ constexpr int kQuickEditId = 7101;
 constexpr int kQuickImageActionId = 7102;
 constexpr int kQuickMinimizeId = 7103;
 constexpr int kQuickCloseId = 7104;
+
 }
 
 // PNG encoder helper for saving
@@ -1046,8 +1047,30 @@ void PinWindow::OnPaint(HWND hwnd) {
 
     RECT rc{};
     ::GetClientRect(hwnd, &rc);
-    int clientW = rc.right;
-    int clientH = rc.bottom;
+    const int clientW = rc.right;
+    const int clientH = rc.bottom;
+    const RECT image = ImageRect();
+
+    // The opaque image covers the entire client area. WM_PAINT clips the
+    // copy to the invalid region without allocating a full-window bitmap.
+    if (m_bitmap && clientW > 0 && clientH > 0 && !m_isEditing && m_annotationEngine.IsEmpty() &&
+        clientW == m_width && clientH == m_height && ::EqualRect(&image, &rc)) {
+        const HDC source = ::CreateCompatibleDC(paintDc);
+        if (source) {
+            const auto original = ::SelectObject(source, m_bitmap);
+            bool painted = false;
+            if (original && original != HGDI_ERROR) {
+                painted = ::BitBlt(paintDc, 0, 0, m_width, m_height, source, 0, 0, SRCCOPY) != FALSE;
+                ::SelectObject(source, original);
+            }
+            ::DeleteDC(source);
+            if (painted) {
+                ::EndPaint(hwnd, &ps);
+                return;
+            }
+        }
+    }
+
     HDC hdc = ::CreateCompatibleDC(paintDc);
     HBITMAP back = hdc ? ::CreateCompatibleBitmap(paintDc, clientW, clientH) : nullptr;
     HGDIOBJ oldBack = back ? ::SelectObject(hdc, back) : nullptr;
@@ -1059,13 +1082,11 @@ void PinWindow::OnPaint(HWND hwnd) {
     }
 
     ::FillRect(hdc, &rc, static_cast<HBRUSH>(::GetStockObject(BLACK_BRUSH)));
-    const RECT image = ImageRect();
     HDC hdcMem = (m_bitmap && image.right > image.left && image.bottom > image.top)
         ? ::CreateCompatibleDC(hdc) : nullptr;
     HGDIOBJ old = hdcMem ? ::SelectObject(hdcMem, m_bitmap) : nullptr;
     const bool sourceReady = old && old != HGDI_ERROR;
 
-    // 1. Draw base bitmap
     if (sourceReady) {
         ::SetStretchBltMode(hdc, HALFTONE);
         ::SetBrushOrgEx(hdc, 0, 0, nullptr);

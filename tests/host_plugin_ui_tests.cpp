@@ -417,14 +417,58 @@ bool InClient(HWND parent, HWND child) {
     MapWindowPoints(nullptr, parent, reinterpret_cast<POINT*>(&rect), 2);
     return rect.left >= 0 && rect.top >= 0 && rect.right <= client.right && rect.bottom <= client.bottom;
 }
+
+int MeasurePinPaint() {
+    if (!::SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)) return 1;
+    std::cout << "source_width,source_height,client_width,client_height,sample,paint_us\n";
+    for (const bool scaled : {false, true}) {
+        const int sourceWidth = scaled ? 3840 : 640;
+        const int sourceHeight = scaled ? 2160 : 360;
+        BITMAPINFO info{};
+        info.bmiHeader.biSize = sizeof(info.bmiHeader);
+        info.bmiHeader.biWidth = sourceWidth;
+        info.bmiHeader.biHeight = -sourceHeight;
+        info.bmiHeader.biPlanes = 1;
+        info.bmiHeader.biBitCount = 32;
+        void* bits = nullptr;
+        auto bitmap = ::CreateDIBSection(nullptr, &info, DIB_RGB_COLORS, &bits, nullptr, 0);
+        if (!bitmap || !bits) return 1;
+        std::fill_n(static_cast<uint32_t*>(bits), sourceWidth * sourceHeight, 0x00306090);
+        nskry::PinWindow pin(bitmap, sourceWidth, sourceHeight, {}, {}, {40, 40, 680, 400});
+        if (!pin.Show()) return 1;
+        RECT client{};
+        if (!::GetClientRect(pin.Hwnd(), &client)) return 1;
+        for (int i = -10; i < 100; ++i) {
+            // Give the compositor time to consume each paint. Timing a tight
+            // loop instead measures the backpressure of a saturated queue.
+            ::Sleep(16);
+            const auto start = std::chrono::steady_clock::now();
+            if (!::RedrawWindow(pin.Hwnd(), nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW | RDW_NOCHILDREN) ||
+                !::GdiFlush()) return 1;
+            const auto elapsed = std::chrono::steady_clock::now() - start;
+            if (i >= 0) std::cout << sourceWidth << ',' << sourceHeight << ',' << client.right << ',' << client.bottom
+                << ',' << i << ',' << std::chrono::duration<double, std::micro>(elapsed).count() << '\n';
+        }
+        HDC dc = ::GetDC(pin.Hwnd());
+        if (!dc) return 1;
+        const auto pixel = ::GetPixel(dc, client.right / 2, client.bottom / 2);
+        ::ReleaseDC(pin.Hwnd(), dc);
+        if (pixel != RGB(0x30, 0x60, 0x90)) {
+            std::cerr << "Pin test pattern was not visible. Use an interactive desktop.\n";
+            return 1;
+        }
+    }
+    return 0;
 }
-int wmain() {
+}
+int wmain(int argc, wchar_t** argv) {
     if (FAILED(::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED))) return 1;
     struct ComGuard { ~ComGuard() { ::CoUninitialize(); } } com;
 
     Gdiplus::GdiplusStartupInput gdiplusInput;ULONG_PTR gdiplusToken{};
     if(Gdiplus::GdiplusStartup(&gdiplusToken,&gdiplusInput,nullptr)!=Gdiplus::Ok)return 1;
     struct GdiplusGuard{ULONG_PTR token;~GdiplusGuard(){Gdiplus::GdiplusShutdown(token);}} gdiplusGuard{gdiplusToken};
+    if (argc == 2 && std::wstring_view(argv[1]) == L"--measure-pin") return MeasurePinPaint();
     using namespace nskry;
     bool ok = true, closed = false;
     {
