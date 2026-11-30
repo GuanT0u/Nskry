@@ -18,6 +18,7 @@
 #include "core/plugin_update_manager.h"
 #include "core/plugin_registry.h"
 #include "core/settings_manager.h"
+#include "core/settings_service.h"
 #include "core/single_instance.h"
 #include "core/monitor_visibility_controller.h"
 #include <utility>
@@ -95,14 +96,6 @@ static std::vector<nskry::ShortcutDefinition> AllShortcuts() {
     for(auto& row:plugins) rows.push_back(std::move(row));
     nskry::AddBuiltinCapturePlaceholders(rows);
     return rows;
-}
-static std::wstring ShortcutValue(const nskry::UserSettings& settings,const nskry::ShortcutDefinition& row) {
-    const auto it=settings.shortcuts.find(row.id);return it==settings.shortcuts.end()?row.defaultShortcut:it->second;
-}
-static std::vector<std::pair<std::wstring,std::wstring>> GlobalBindings(const nskry::UserSettings& settings) {
-    std::vector<std::pair<std::wstring,std::wstring>> bindings;
-    for(const auto& row:AllShortcuts())if(row.kind==nskry::input::Kind::Global)bindings.emplace_back(row.id,ShortcutValue(settings,row));
-    return bindings;
 }
 
 struct StartupHintState {
@@ -277,35 +270,10 @@ int WINAPI wWinMain(
             if(enabled)ShowSelectionOverlay(nskry::SelectionAction::Plugin,id);
             else ShowPluginNotification(L"This capture plugin is not installed or enabled.",3000);
         });
-    for(const auto& [id,shortcut]:GlobalBindings(settings.GetUserSettings()))if(!shortcut.empty() && !hotkeys.Register(id,shortcut))
+    for(const auto& [id,shortcut]:nskry::GlobalShortcutBindings(AllShortcuts(), settings.GetUserSettings()))if(!shortcut.empty() && !hotkeys.Register(id,shortcut))
         ShowPluginNotification((L"Shortcut unavailable: "+shortcut+L". Use Settings or the tray menu.").c_str(),4000);
-    nskry::SettingsWindowServices settingsServices;
-    settingsServices.getShortcuts=AllShortcuts;
-    settingsServices.setRecording=[&hotkeys](bool active){if(!hotkeys.Suspend(active))ShowPluginNotification(L"Some global shortcuts could not be restored. Apply settings to retry.",3500);};
-    settingsServices.getSettings = [&settings]() { return settings.GetUserSettings(); };
-    settingsServices.applySettings = [&settings, &hotkeys](const nskry::UserSettings& next, std::wstring& error) {
-        error.clear();
-        const nskry::UserSettings previous = settings.GetUserSettings();
-        if(!nskry::ValidateShortcuts(AllShortcuts(),next.shortcuts,error))return false;
-        if(!hotkeys.ApplyBindings(GlobalBindings(next),error))return false;
-        if (next.runAtStartup != previous.runAtStartup && !SetRunAtStartup(next.runAtStartup)) {
-            std::wstring rollback;
-            const bool restored=hotkeys.ApplyBindings(GlobalBindings(previous),rollback);
-            error = L"Unable to update the Windows startup setting.";
-            if(!restored)error+=L"\nShortcut rollback also failed: "+rollback;
-            return false;
-        }
-        settings.SetUserSettings(next);
-        if (!settings.Save()) {
-            settings.SetUserSettings(previous);
-            std::wstring rollback;
-            const bool restored=hotkeys.ApplyBindings(GlobalBindings(previous),rollback);
-            error = L"Unable to save settings.json. In-memory settings restored.";
-            if(!restored)error+=L"\nShortcut rollback failed: "+rollback;
-            if (next.runAtStartup != previous.runAtStartup && !SetRunAtStartup(previous.runAtStartup))
-                error+=L"\nThe Windows startup setting could not be restored.";
-            return false;
-        }
+    nskry::SettingsService configuration(settings, hotkeys, AllShortcuts, SetRunAtStartup,
+        [](const nskry::UserSettings& next, const nskry::UserSettings& previous, std::wstring& error) {
         for(const auto& report:nskry::PluginManager::Instance().RefreshInputConfiguration())
             if(report.status!=nskry::PluginEntry::InputReport::Status::Applied)
                 error+=L"\n"+report.pluginId+L": "+report.message;
@@ -326,7 +294,16 @@ int WINAPI wWinMain(
             if (g_longImageEditor)
                 ::SendMessageW(g_longImageEditor->Hwnd(), nskry::WM_NSKRY_REFRESH_UI, 0, 0);
         }
-        return true;
+    });
+    nskry::SettingsWindowServices settingsServices;
+    settingsServices.getShortcuts = AllShortcuts;
+    settingsServices.setRecording = [&hotkeys](bool active) {
+        if (!hotkeys.Suspend(active))
+            ShowPluginNotification(L"Some global shortcuts could not be restored. Apply settings to retry.", 3500);
+    };
+    settingsServices.getSettings = [&configuration] { return configuration.Snapshot().settings; };
+    settingsServices.applySettings = [&configuration](const nskry::UserSettings& next, std::wstring& error) {
+        return configuration.Apply(next, error);
     };
     settingsServices.getPlugins = [&pluginRegistry, &settings, &packageManager]() {
         const auto pending = packageManager.PendingRestartActions();

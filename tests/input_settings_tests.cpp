@@ -1,5 +1,9 @@
 #include "core/hotkey_manager.h"
 #include "core/input_settings.h"
+#include "core/settings_service.h"
+#include "core/json.h"
+#include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <windows.h>
 namespace {
@@ -7,6 +11,52 @@ bool Check(bool value, const char *name) {
     if (!value)
         std::cerr << name << '\n';
     return value;
+}
+
+bool VerifySettingsService(nskry::HotkeyManager& hotkeys) {
+    using namespace nskry;
+    const auto folder = std::filesystem::absolute(
+        std::filesystem::path(L"settings-service-" + std::to_wstring(GetCurrentProcessId()) +
+                              L"-" + std::to_wstring(GetTickCount64())));
+    struct Cleanup {
+        std::filesystem::path path;
+        ~Cleanup() { std::error_code ignored; std::filesystem::remove_all(path, ignored); }
+    } cleanup{folder};
+
+    const auto config = folder / L"Nskry" / L"config";
+    std::filesystem::create_directories(config);
+    SetEnvironmentVariableW(L"LOCALAPPDATA", folder.c_str());
+    const auto file = config / L"settings.json";
+    std::ofstream(file) << R"({"hotkeys":{"core.capture":"","core.exit":""},"extension":{"marker":true}})";
+    auto& settings = SettingsManager::Instance();
+    if (!Check(settings.Load(), "load isolated settings fixture")) return false;
+    std::vector<bool> startupCalls;
+    int commits = 0;
+    SettingsService service(settings, hotkeys, CoreShortcuts, [&](bool state) {
+        startupCalls.push_back(state);
+        return true;
+    }, [&](const auto&, const auto&, std::wstring&) { ++commits; });
+
+    const auto baseline = service.Snapshot();
+    auto draft = baseline.settings;
+    draft.notifications = !draft.notifications;
+    std::wstring error;
+    bool ok = Check(service.Apply(draft, error, baseline.revision) && commits == 1, "apply through shared configuration service");
+    const auto applied = service.Snapshot();
+    ok &= Check(applied.revision > baseline.revision && applied.settings == draft, "report committed revision");
+    ok &= Check(!service.Apply(baseline.settings, error, baseline.revision) && commits == 1, "stale revision rejected");
+    json::Value persisted;
+    ok &= Check(json::ParseUtf8File(file.wstring(), persisted) && persisted.Find(L"extension"),
+                "existing extension fields survive settings commits");
+    draft.shortcuts[L"core.monitor"] = L"Ctrl+C";
+    ok &= Check(!service.Apply(draft, error, applied.revision) && commits == 1, "shortcut conflict rejected by Core");
+    draft = applied.settings;
+    draft.runAtStartup = true;
+    std::ofstream(file) << "unreadable settings";
+    ok &= Check(!service.Apply(draft, error, applied.revision) && service.Snapshot().settings == applied.settings &&
+                   service.Snapshot().revision == applied.revision && commits == 1 &&
+                   startupCalls == std::vector<bool>{true, false}, "save failure rolls back Core state and startup registration");
+    return ok;
 }
 } // namespace
 int wmain() {
@@ -95,6 +145,7 @@ int wmain() {
         std::cerr << "Could not reserve test chords: " << GetLastError() << '\n';
         ok = false;
     }
+    ok &= VerifySettingsService(manager);
     manager.Shutdown();
     for (int i = 0; i < 3; ++i)
         UnregisterHotKey(blocker, 100 + i);

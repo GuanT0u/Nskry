@@ -22,6 +22,7 @@ add_executable(Nskry WIN32
     src/core/update_task.cpp
     src/core/plugin_update_policy.cpp
     src/core/settings_manager.cpp
+    src/core/settings_service.cpp
     src/core/single_instance.cpp
     src/core/image_edit_model.cpp
     src/core/monitor_visibility_controller.cpp
@@ -142,10 +143,11 @@ if (BUILD_TESTING)
     endif()
     add_test(NAME NskryUpdateTaskTests COMMAND NskryUpdateTaskTests)
     set_tests_properties(NskryUpdateTaskTests PROPERTIES TIMEOUT 20)
-    add_executable(NskryInputSettingsTests tests/input_settings_tests.cpp src/core/hotkey_manager.cpp)
+    add_executable(NskryInputSettingsTests tests/input_settings_tests.cpp src/core/hotkey_manager.cpp
+        src/core/settings_manager.cpp src/core/settings_service.cpp)
     target_include_directories(NskryInputSettingsTests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} src sdk)
     target_compile_definitions(NskryInputSettingsTests PRIVATE NOMINMAX UNICODE _UNICODE WIN32_LEAN_AND_MEAN WINRT_LEAN_AND_MEAN)
-    target_link_libraries(NskryInputSettingsTests PRIVATE user32)
+    target_link_libraries(NskryInputSettingsTests PRIVATE user32 nskry_json)
     if(MSVC)
         target_compile_options(NskryInputSettingsTests PRIVATE /utf-8)
     endif()
