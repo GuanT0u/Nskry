@@ -153,11 +153,18 @@ SettingsCompanion::SettingsCompanion(HWND owner, UINT requestMessage, UINT close
     : m_owner(owner), m_requestMessage(requestMessage), m_closedMessage(closedMessage) {}
 
 SettingsCompanion::~SettingsCompanion() {
-    if (!m_session) return;
-    if (const HWND window = FindVisibleWindow(m_session->childId)) {
-        ::PostMessageW(window, WM_CLOSE, 0, 0);
+    if (RequestClose())
         ::WaitForSingleObject(m_session->child.get(), 1000);
-    }
+}
+
+DWORD SettingsCompanion::ChildProcessId() const noexcept {
+    return m_session ? m_session->childId : 0;
+}
+
+bool SettingsCompanion::RequestClose() const {
+    const auto pid = ChildProcessId();
+    const HWND window = pid ? FindVisibleWindow(pid) : nullptr;
+    return window && ::PostMessageW(window, WM_CLOSE, 0, 0);
 }
 
 bool SettingsCompanion::Open(std::wstring_view executable) {

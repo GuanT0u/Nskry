@@ -5,10 +5,12 @@
 #include "core/settings_companion.h"
 #include "core/settings_endpoint.h"
 #include "core/json.h"
+#include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <windows.h>
+#include <psapi.h>
 namespace {
 bool Check(bool value, const char *name) {
     if (!value)
@@ -37,6 +39,80 @@ int RunSettingsChild(const std::wstring& pipe) {
     if (!client.Call(L"BeginHotkeyCapture").Find(L"result")) return 6;
     // Do not send EndHotkeyCapture. Core must restore the lease on disconnect.
     ExitProcess(17);
+}
+
+int MeasureCompanion(std::wstring_view application, unsigned count) {
+    using namespace nskry;
+    constexpr UINT RequestMessage = WM_APP + 11, ClosedMessage = WM_APP + 12;
+    const HWND owner = CreateWindowExW(0, L"STATIC", L"Settings benchmark", 0, 0, 0, 0, 0,
+                                       HWND_MESSAGE, nullptr, nullptr, nullptr);
+    if (!owner) return 1;
+    struct Owner { HWND window; ~Owner() { DestroyWindow(window); } } ownerLifetime{owner};
+    auto& hotkeys = HotkeyManager::Instance();
+    auto& settings = SettingsManager::Instance();
+    SettingsService service(settings, hotkeys, CoreShortcuts, [](bool) { return false; }, {});
+    SettingsEndpoint endpoint(service, CoreShortcuts, [] { return json::Value(json::Value::Array{}); }, [](bool) {});
+    SettingsCompanion companion(owner, RequestMessage, ClosedMessage);
+    const auto duration = [](auto start) {
+        return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+    };
+    const auto memory = [](HANDLE process) {
+        PROCESS_MEMORY_COUNTERS_EX2 data{};
+        data.cb = sizeof(data);
+        ::K32GetProcessMemoryInfo(process, reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&data), sizeof(data));
+        return data;
+    };
+
+    std::cout << "sample,ready_ms,close_ms,child_commit,child_private_ws,core_before_commit,core_open_commit,core_after_commit,exit_code\n";
+    for (unsigned sample = 1; sample <= count; ++sample) {
+        const auto before = memory(GetCurrentProcess());
+        const auto started = std::chrono::steady_clock::now();
+        if (!companion.Open(application)) return 2;
+        HANDLE process = OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ | SYNCHRONIZE,
+                                     FALSE, companion.ChildProcessId());
+        if (!process) return 3;
+        struct Handle { HANDLE value; ~Handle() { CloseHandle(value); } } processLifetime{process};
+        PROCESS_MEMORY_COUNTERS_EX2 child{}, coreOpen{};
+        auto closing = started;
+        double readiness{};
+        bool ready = false, closed = false;
+        while (!closed && duration(started) < 10000) {
+            MSG message{};
+            if (!PeekMessageW(&message, owner, RequestMessage, ClosedMessage, PM_REMOVE)) {
+                Sleep(1);
+                continue;
+            }
+            if (message.message == RequestMessage) {
+                if (const auto request = companion.TakeRequest()) {
+                    companion.Reply(endpoint.Dispatch(*request));
+                    if (request->method == L"Ready") {
+                        readiness = duration(started);
+                        ready = true;
+                        child = memory(process);
+                        coreOpen = memory(GetCurrentProcess());
+                        // Let the UI thread handle its Ready reply and initial layout.
+                        Sleep(100);
+                        closing = std::chrono::steady_clock::now();
+                        if (!companion.RequestClose()) return 4;
+                    }
+                }
+            } else {
+                const auto closeTime = duration(closing);
+                endpoint.Disconnect();
+                const bool fallback = companion.HandleClosed();
+                DWORD exitCode{};
+                if (!ready || fallback || !GetExitCodeProcess(process, &exitCode) || exitCode != 0 || !child.PrivateUsage)
+                    return 5;
+                const auto after = memory(GetCurrentProcess());
+                std::cout << sample << ',' << readiness << ',' << closeTime << ',' << child.PrivateUsage << ','
+                          << child.PrivateWorkingSetSize << ',' << before.PrivateUsage << ',' << coreOpen.PrivateUsage
+                          << ',' << after.PrivateUsage << ',' << exitCode << '\n';
+                closed = true;
+            }
+        }
+        if (!closed) return 6;
+    }
+    return 0;
 }
 
 bool VerifyProcessIsolation(nskry::SettingsService& service) {
@@ -129,6 +205,11 @@ bool VerifySettingsService(nskry::HotkeyManager& hotkeys) {
 } // namespace
 int wmain(int argc, wchar_t** argv) {
     if (argc == 3 && std::wstring_view(argv[1]) == L"--pipe") return RunSettingsChild(argv[2]);
+    if (argc == 5 && std::wstring_view(argv[1]) == L"--measure-companion") {
+        const auto count = std::wcstoul(argv[4], nullptr, 10);
+        if (!count || count > 100 || !SetEnvironmentVariableW(L"LOCALAPPDATA", argv[3])) return 1;
+        return MeasureCompanion(std::filesystem::absolute(argv[2]).wstring(), count);
+    }
     using namespace nskry;
     using namespace input;
     bool ok = true;

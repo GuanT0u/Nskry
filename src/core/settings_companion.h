@@ -15,6 +15,8 @@ public:
     ~SettingsCompanion();
 
     bool Open(std::wstring_view executable);
+    bool RequestClose() const;
+    DWORD ChildProcessId() const noexcept;
     std::optional<settings_wire::Request> TakeRequest();
     void Reply(json::Value response);
     // Returns true when startup failed and the native Settings should open.
