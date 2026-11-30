@@ -41,7 +41,7 @@ int RunSettingsChild(const std::wstring& pipe) {
     ExitProcess(17);
 }
 
-int MeasureCompanion(std::wstring_view application, unsigned count) {
+int MeasureCompanion(std::wstring_view application, unsigned count, bool interactive = false) {
     using namespace nskry;
     constexpr UINT RequestMessage = WM_APP + 11, ClosedMessage = WM_APP + 12;
     const HWND owner = CreateWindowExW(0, L"STATIC", L"Settings benchmark", 0, 0, 0, 0, 0,
@@ -50,6 +50,10 @@ int MeasureCompanion(std::wstring_view application, unsigned count) {
     struct Owner { HWND window; ~Owner() { DestroyWindow(window); } } ownerLifetime{owner};
     auto& hotkeys = HotkeyManager::Instance();
     auto& settings = SettingsManager::Instance();
+    if (interactive) {
+        if (!settings.Load()) return 1;
+        hotkeys.Initialize(owner);
+    }
     SettingsService service(settings, hotkeys, CoreShortcuts, [](bool) { return false; }, {});
     SettingsEndpoint endpoint(service, CoreShortcuts, [] { return json::Value(json::Value::Array{}); }, [](bool) {});
     SettingsCompanion companion(owner, RequestMessage, ClosedMessage);
@@ -63,7 +67,8 @@ int MeasureCompanion(std::wstring_view application, unsigned count) {
         return data;
     };
 
-    std::cout << "sample,ready_ms,close_ms,child_commit,child_private_ws,core_before_commit,core_open_commit,core_after_commit,exit_code\n";
+    if (!interactive)
+        std::cout << "sample,ready_ms,close_ms,child_commit,child_private_ws,core_before_commit,core_open_commit,core_after_commit,exit_code\n";
     for (unsigned sample = 1; sample <= count; ++sample) {
         const auto before = memory(GetCurrentProcess());
         const auto started = std::chrono::steady_clock::now();
@@ -76,7 +81,7 @@ int MeasureCompanion(std::wstring_view application, unsigned count) {
         auto closing = started;
         double readiness{};
         bool ready = false, closed = false;
-        while (!closed && duration(started) < 10000) {
+        while (!closed && duration(started) < (interactive ? 180000 : 10000)) {
             MSG message{};
             if (!PeekMessageW(&message, owner, RequestMessage, ClosedMessage, PM_REMOVE)) {
                 Sleep(1);
@@ -90,6 +95,10 @@ int MeasureCompanion(std::wstring_view application, unsigned count) {
                         ready = true;
                         child = memory(process);
                         coreOpen = memory(GetCurrentProcess());
+                        if (interactive) {
+                            std::cout << "Preview ready. Close its window to finish.\n" << std::flush;
+                            continue;
+                        }
                         // Let the UI thread handle its Ready reply and initial layout.
                         Sleep(100);
                         closing = std::chrono::steady_clock::now();
@@ -101,8 +110,14 @@ int MeasureCompanion(std::wstring_view application, unsigned count) {
                 endpoint.Disconnect();
                 const bool fallback = companion.HandleClosed();
                 DWORD exitCode{};
-                if (!ready || fallback || !GetExitCodeProcess(process, &exitCode) || exitCode != 0 || !child.PrivateUsage)
+                if (!GetExitCodeProcess(process, &exitCode) || !ready || fallback || exitCode != 0 || !child.PrivateUsage) {
+                    std::cerr << "Settings preview failed (exit code 0x" << std::hex << exitCode << ").\n";
                     return 5;
+                }
+                if (interactive) {
+                    hotkeys.Shutdown();
+                    return 0;
+                }
                 const auto after = memory(GetCurrentProcess());
                 std::cout << sample << ',' << readiness << ',' << closeTime << ',' << child.PrivateUsage << ','
                           << child.PrivateWorkingSetSize << ',' << before.PrivateUsage << ',' << coreOpen.PrivateUsage
@@ -205,6 +220,10 @@ bool VerifySettingsService(nskry::HotkeyManager& hotkeys) {
 } // namespace
 int wmain(int argc, wchar_t** argv) {
     if (argc == 3 && std::wstring_view(argv[1]) == L"--pipe") return RunSettingsChild(argv[2]);
+    if (argc == 4 && std::wstring_view(argv[1]) == L"--preview-companion") {
+        if (!SetEnvironmentVariableW(L"LOCALAPPDATA", argv[3])) return 1;
+        return MeasureCompanion(std::filesystem::absolute(argv[2]).wstring(), 1, true);
+    }
     if (argc == 5 && std::wstring_view(argv[1]) == L"--measure-companion") {
         const auto count = std::wcstoul(argv[4], nullptr, 10);
         if (!count || count > 100 || !SetEnvironmentVariableW(L"LOCALAPPDATA", argv[3])) return 1;

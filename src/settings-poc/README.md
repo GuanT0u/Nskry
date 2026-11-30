@@ -22,6 +22,8 @@ build/desktop-ui/NskryInputSettingsTests.exe --measure-companion build/ui-archit
 
 命令用隔离的配置目录输出 CSV。将路径中的 `Default` 换成 `Segment` 可测另一组。原版 Win32 使用 [单独的基线采样脚本](../../tools/measure_native_settings.ps1)。
 
+手动回归时，可用同一个测试程序的 `--preview-companion <Settings.exe> <隔离配置目录>` 启动单窗口预览。它读取该目录下的 `Nskry/config/settings.json`，可检查「跟随系统」、浅色、深色和快捷键的编辑、右键菜单及保存。
+
 ## 原型范围
 
 - 常规页和外观页可向 Core 写入设置。快捷键由 Core 使用现有规则校验。

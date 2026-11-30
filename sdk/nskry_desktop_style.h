@@ -4,6 +4,7 @@
 
 #include "nskry_ui_preferences.h"
 #include <commctrl.h>
+#include <string_view>
 
 namespace nskry::desktop_style {
 inline constexpr int ToolbarRadius = 10;
@@ -15,6 +16,16 @@ inline constexpr float GlyphStroke = 1.5f;
 struct Palette {
     COLORREF window{}, panel{}, hover{}, border{}, text{}, secondary{}, accent{}, onAccent{}, danger{}, onDanger{};
 };
+
+inline NskryUiTheme ResolveTheme(std::wstring_view preference) noexcept {
+    if (preference == L"dark") return NSKRY_UI_THEME_DARK;
+    if (preference == L"light") return NSKRY_UI_THEME_LIGHT;
+    DWORD useLight = 1;
+    DWORD bytes = sizeof(useLight);
+    ::RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+                   L"AppsUseLightTheme", RRF_RT_REG_DWORD, nullptr, &useLight, &bytes);
+    return useLight ? NSKRY_UI_THEME_LIGHT : NSKRY_UI_THEME_DARK;
+}
 
 inline bool HighContrast() noexcept {
     HIGHCONTRASTW contrast{sizeof(contrast)};

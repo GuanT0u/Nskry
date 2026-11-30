@@ -4,21 +4,28 @@
 #undef GetCurrentTime
 #include <winrt/Windows.Foundation.h>
 #include <winrt/Windows.Foundation.Collections.h>
+#include <winrt/Windows.UI.ViewManagement.h>
 #include <winrt/Microsoft.UI.h>
+#include <winrt/Microsoft.UI.Dispatching.h>
 #include <winrt/Microsoft.UI.Xaml.h>
 #include <winrt/Microsoft.UI.Xaml.Controls.h>
 #include <winrt/Microsoft.UI.Xaml.Controls.Primitives.h>
 #include <winrt/Microsoft.UI.Xaml.Media.h>
+#include <winrt/Microsoft.UI.Xaml.Markup.h>
+#include <winrt/Microsoft.UI.Xaml.XamlTypeInfo.h>
 #include <winrt/Microsoft.UI.Xaml.Automation.h>
 #include <winrt/Microsoft.UI.Xaml.Automation.Peers.h>
 #include "core/settings_client.h"
+#include "settings_theme.h"
 #include <array>
 #include <memory>
+#include <optional>
 
 namespace {
 using namespace winrt;
 using namespace Microsoft::UI::Xaml;
 using namespace Microsoft::UI::Xaml::Controls;
+using namespace Windows::UI::ViewManagement;
 using nskry::json::Value;
 
 constexpr std::array<const wchar_t*, 4> English{L"General", L"Appearance", L"Hotkeys", L"Plugins"};
@@ -46,21 +53,41 @@ std::wstring PipeArgument() {
     return pipe;
 }
 
-struct SettingsApp : ApplicationT<SettingsApp> {
+struct SettingsApp : ApplicationT<SettingsApp, Markup::IXamlMetadataProvider> {
+    Markup::IXamlType GetXamlType(const hstring& type) const { return m_xamlTypes.GetXamlType(type); }
+    Markup::IXamlType GetXamlType(const Windows::UI::Xaml::Interop::TypeName& type) const {
+        return m_xamlTypes.GetXamlType(type);
+    }
+    com_array<Markup::XmlnsDefinition> GetXmlnsDefinitions() const { return m_xamlTypes.GetXmlnsDefinitions(); }
+
     void OnLaunched(const LaunchActivatedEventArgs&) {
         const auto pipe = PipeArgument();
         if (pipe.empty()) { Exit(); return; }
+        // Code-only WinUI applications still load XAML for native control
+        // templates, including the editable-text context and selection menus.
+        Resources().MergedDictionaries().Append(XamlControlsResources());
         m_window = Window();
         m_window.Title(L"Nskry Settings");
         m_window.Closed([weak = get_weak()](const auto&, const auto&) {
             if (const auto self = weak.get()) self->m_closing = true;
         });
         m_shell = Grid();
+        m_theme.emplace();
+        m_shell.Background(m_theme->window);
+        const auto refreshColors = [weak = get_weak(), queue = m_window.DispatcherQueue()](const auto&, const auto&) {
+            queue.TryEnqueue([weak] {
+                if (const auto self = weak.get(); self && !self->m_closing)
+                    self->ApplyTheme();
+            });
+        };
+        m_systemColors = UISettings();
+        m_colorChanged = m_systemColors.ColorValuesChanged(auto_revoke, refreshColors);
         m_navigation = StackPanel();
         m_content = Grid();
         m_footer = StackPanel();
         m_footer.Margin(Thickness{0, 12, 0, 0});
         m_status = TextBlock();
+        m_status.Foreground(m_theme->text);
         m_navigation.Spacing(4);
         m_navigation.Margin(Thickness{12, 20, 12, 20});
         for (const auto width : {GridLength{152, GridUnitType::Pixel}, GridLength{1, GridUnitType::Star}}) {
@@ -188,20 +215,43 @@ private:
         Run(L"ApplySettings", Value(std::move(fields)));
     }
 
+    void ApplyTheme() {
+        m_theme->Apply(m_shell, String(m_settings, L"theme"));
+    }
+
+    TextBlock Label(std::wstring_view text) const {
+        TextBlock label;
+        label.Text(hstring(text));
+        label.Foreground(m_theme->text);
+        label.TextWrapping(TextWrapping::Wrap);
+        return label;
+    }
+
+    void StyleField(const Control& control) const {
+        control.Foreground(m_theme->text);
+        control.Background(m_theme->surface);
+        control.BorderBrush(m_theme->border);
+        control.FocusVisualPrimaryBrush(m_theme->accent);
+    }
+
     void Render() {
-        const auto theme = String(m_settings, L"theme");
-        m_shell.RequestedTheme(theme == L"light" ? ElementTheme::Light :
-                                    theme == L"dark" ? ElementTheme::Dark : ElementTheme::Default);
+        ApplyTheme();
         for (uint32_t page = 0; page < m_navigation.Children().Size(); ++page) {
             const auto item = m_navigation.Children().GetAt(page).as<Button>();
-            item.Content(box_value(hstring(m_chinese ? Chinese[page] : English[page])));
-            item.IsEnabled(page != m_page);
-            Automation::AutomationProperties::SetHelpText(item, page == m_page ? Tr(L"Current page", L"当前页面") : L"");
+            const auto label = m_chinese ? Chinese[page] : English[page];
+            const bool selected = page == m_page;
+            item.Content(Label(label));
+            item.Foreground(m_theme->text);
+            item.Background(selected ? m_theme->surface : m_theme->window);
+            item.BorderBrush(selected ? m_theme->accent : m_theme->window);
+            item.BorderThickness(Thickness{1, 1, 1, 1});
+            item.FocusVisualPrimaryBrush(m_theme->accent);
+            Automation::AutomationProperties::SetName(item, label);
+            Automation::AutomationProperties::SetHelpText(item, selected ? Tr(L"Current page", L"当前页面") : L"");
         }
         m_content.Children().Clear();
         m_footer.Children().Clear();
-        TextBlock title;
-        title.Text(m_chinese ? Chinese[m_page] : English[m_page]);
+        auto title = Label(m_chinese ? Chinese[m_page] : English[m_page]);
         Automation::AutomationProperties::SetAutomationId(title, L"Page" + hstring(English[m_page]));
         title.FontSize(20);
         title.Margin(Thickness{0, 0, 0, 12});
@@ -218,14 +268,14 @@ private:
         if (m_page == 2) RenderHotkeys(body);
         if (m_page == 3) {
             ListView list;
+            list.Foreground(m_theme->text);
             if (const auto* plugins = m_plugins.AsArray()) {
                 Automation::AutomationProperties::SetAutomationId(list, L"PluginListReady");
                 for (const auto& plugin : *plugins)
                     list.Items().Append(box_value(hstring(String(plugin, L"name") + L"  " +
                         String(plugin, L"version") + L"\n" + String(plugin, L"status"))));
                 if (plugins->empty()) {
-                    TextBlock empty;
-                    empty.Text(Tr(L"No plugins installed.", L"尚未安装插件。"));
+                    auto empty = Label(Tr(L"No plugins installed.", L"尚未安装插件。"));
                     Automation::AutomationProperties::SetAutomationId(empty, L"PluginListReady");
                     Grid::SetRow(empty, 2);
                     m_content.Children().Append(empty);
@@ -244,7 +294,10 @@ private:
 
     CheckBox Toggle(StackPanel const& panel, const wchar_t* field, const wchar_t* label) {
         CheckBox control;
-        control.Content(box_value(hstring(label)));
+        control.Foreground(m_theme->text);
+        control.FocusVisualPrimaryBrush(m_theme->accent);
+        control.Content(Label(label));
+        Automation::AutomationProperties::SetName(control, label);
         Automation::AutomationProperties::SetAutomationId(control, field);
         control.IsChecked(Boolean(m_settings, field));
         panel.Children().Append(control);
@@ -254,11 +307,16 @@ private:
     ComboBox Choice(StackPanel const& panel, const wchar_t* field, const wchar_t* name,
                     const std::array<const wchar_t*, 3>& values, const std::array<const wchar_t*, 3>& labels) {
         ComboBox control;
-        control.Header(box_value(hstring(name)));
+        StyleField(control);
+        control.Header(Label(name));
+        Automation::AutomationProperties::SetName(control, name);
         const auto current = String(m_settings, field);
         int selected = 0;
         for (size_t index = 0; index < values.size(); ++index) {
-            control.Items().Append(box_value(hstring(labels[index])));
+            ComboBoxItem item;
+            item.Foreground(m_theme->text);
+            item.Content(box_value(hstring(labels[index])));
+            control.Items().Append(item);
             if (current == values[index]) selected = static_cast<int>(index);
         }
         control.SelectedIndex(selected);
@@ -269,7 +327,13 @@ private:
     template<class F>
     void ApplyButton(F read, std::wstring revision) {
         Button button;
-        button.Content(box_value(hstring(Tr(L"Apply", L"应用"))));
+        const auto text = Tr(L"Apply", L"应用");
+        auto label = Label(text);
+        label.Foreground(m_theme->onAccent);
+        button.Content(label);
+        m_theme->ApplyButton(button);
+        button.FocusVisualPrimaryBrush(m_theme->accent);
+        Automation::AutomationProperties::SetName(button, text);
         Automation::AutomationProperties::SetAutomationId(button, L"ApplySettings");
         button.Click([weak = get_weak(), read = std::move(read), revision = std::move(revision)](const auto&, const auto&) {
             if (const auto self = weak.get()) self->Apply(read(), revision);
@@ -314,12 +378,11 @@ private:
         preview.Width(220);
         preview.Height(88);
         preview.HorizontalAlignment(HorizontalAlignment::Left);
-        preview.Background(Media::SolidColorBrush(Microsoft::UI::ColorHelper::FromArgb(255, 0, 89, 164)));
-        TextBlock example;
-        example.Text(Tr(L"Window preview", L"窗口预览"));
+        preview.Background(m_theme->accent);
+        auto example = Label(Tr(L"Window preview", L"窗口预览"));
         example.HorizontalAlignment(HorizontalAlignment::Center);
         example.VerticalAlignment(VerticalAlignment::Center);
-        example.Foreground(Media::SolidColorBrush(Microsoft::UI::ColorHelper::FromArgb(255, 255, 255, 255)));
+        example.Foreground(m_theme->onAccent);
         preview.Child(example);
         const auto updateCorners = [preview, shadow](const auto& control, const auto&) {
             const double radius = control.template as<CheckBox>().IsChecked().Value() ? 12 : 0;
@@ -344,7 +407,10 @@ private:
         std::vector<Field> fields;
         for (const auto& row : *rows->AsArray()) {
             Field field{String(row, L"id"), String(row, L"value"), TextBox()};
-            field.edit.Header(box_value(hstring(String(row, L"label"))));
+            StyleField(field.edit);
+            const auto caption = String(row, L"label");
+            field.edit.Header(Label(caption));
+            Automation::AutomationProperties::SetName(field.edit, hstring(caption));
             field.edit.Text(field.value);
             field.edit.MaxLength(64);
             panel.Children().Append(field.edit);
@@ -360,12 +426,16 @@ private:
         }, String(m_hotkeys, L"revision"));
     }
 
+    XamlTypeInfo::XamlControlsXamlMetaDataProvider m_xamlTypes;
     Window m_window{nullptr};
     Grid m_shell{nullptr};
     StackPanel m_navigation{nullptr};
     StackPanel m_footer{nullptr};
     Grid m_content{nullptr};
     TextBlock m_status{nullptr};
+    std::optional<nskry::settings_poc::SettingsTheme> m_theme;
+    UISettings m_systemColors{nullptr};
+    UISettings::ColorValuesChanged_revoker m_colorChanged;
     std::shared_ptr<nskry::SettingsClient> m_client = std::make_shared<nskry::SettingsClient>();
     Value m_settings, m_hotkeys, m_plugins;
     size_t m_page{};

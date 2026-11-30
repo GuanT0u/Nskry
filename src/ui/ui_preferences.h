@@ -14,13 +14,7 @@ inline NskryUiPreferencesV1 DesktopUiPreferences() {
     const LANGID resolved = language == L"zh-CN" ? MAKELANGID(LANG_CHINESE, SUBLANG_CHINESE_SIMPLIFIED)
                           : language == L"en" ? MAKELANGID(LANG_ENGLISH, SUBLANG_ENGLISH_US)
                           : ::GetUserDefaultUILanguage();
-    DWORD useLight = 1;
-    DWORD bytes = sizeof(useLight);
-    if (theme != L"light" && theme != L"dark")
-        ::RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
-                       L"AppsUseLightTheme", RRF_RT_REG_DWORD, nullptr, &useLight, &bytes);
-    const bool dark = theme == L"dark" || (theme != L"light" && !useLight);
-    return {sizeof(NskryUiPreferencesV1), resolved, dark ? NSKRY_UI_THEME_DARK : NSKRY_UI_THEME_LIGHT};
+    return {sizeof(NskryUiPreferencesV1), resolved, desktop_style::ResolveTheme(theme)};
 }
 
 inline bool DesktopUiChinese() {
