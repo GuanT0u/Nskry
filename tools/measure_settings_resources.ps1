@@ -10,6 +10,7 @@ param(
     [ValidateRange(0, 1000)][int]$FourPageLoops = 30,
     [ValidateSet(1, 5, 30)][int]$CloseSampleSeconds = 30,
     [string]$HandleInventoryExecutable,
+    [switch]$NavigationHandleInventory,
     [switch]$FixtureOpenCommand,
     [ValidateSet('Win32', 'WinUI', 'Win32-WinUI-Win32-WinUI')][string]$BatchOrder = 'Win32-WinUI-Win32-WinUI',
     [ValidateRange(1, 4)][int]$FirstBatch = 1
@@ -20,6 +21,9 @@ if (!( [Environment]::Is64BitProcess ) -or $PSVersionTable.PSVersion.Major -lt 7
 $exe = (Resolve-Path -LiteralPath $Executable).Path
 $companion = Join-Path (Split-Path $exe -Parent) 'settings-poc/Nskry.Settings.exe'
 $inventory = if ($HandleInventoryExecutable) { (Resolve-Path -LiteralPath $HandleInventoryExecutable).Path }
+if ($NavigationHandleInventory -and (!$inventory -or !$FourPageLoops)) {
+    throw 'Navigation snapshots require an inventory executable and at least one four-page loop.'
+}
 $output = [IO.Path]::GetFullPath($OutputDirectory)
 if (Test-Path -LiteralPath $output) { throw "Use a new output directory: $output" }
 $sessionId = [Diagnostics.Process]::GetCurrentProcess().SessionId
@@ -54,6 +58,7 @@ $os = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
     CloseSampleSeconds = $CloseSampleSeconds
     OpenVia = if ($FixtureOpenCommand) { 'core.settings command in disposable fixture' } else { 'tray' }
     HandleInventory = if ($inventory) { Get-FileHash -LiteralPath $inventory }
+    NavigationHandleInventory = [bool]$NavigationHandleInventory
     BatchOrder = $BatchOrder
     FirstBatch = $FirstBatch
     Plugins = @($packages)
@@ -397,6 +402,11 @@ function Measure-Batch([string]$Mode, [int]$Batch, [bool]$NavigationOnly) {
                         $elapsed = Select-SettingsPage $view $Mode $page
                         Start-Sleep -Milliseconds 150
                         Write-Rows (Format-Samples $collector.Collect() $context $page '' $elapsed $loop) 'four-page.csv'
+                        if ($NavigationHandleInventory -and ($loop -eq 1 -or $loop -eq $FourPageLoops)) {
+                            $name = "settings-handles-loop-$loop-$page.csv"
+                            & $inventory $view.SettingsPid > (Join-Path $output $name)
+                            if ($LASTEXITCODE -ne 0) { throw "Settings handle snapshot failed: $name" }
+                        }
                     }
                 }
             } else {
