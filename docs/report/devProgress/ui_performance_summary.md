@@ -14,7 +14,7 @@
 
 同一解锁桌面做了六项真实用例的无设置／设置并行对照，两轮均为 6/6，合计耗时为 27.72／27.33 秒。覆盖 WGC 监控帧、OCR 工作流、长截图虚拟光标和拼接、固定区域和跟随窗口录屏、离线翻译以及 OCR 到翻译的集成。各功能由独立测试进程执行。设置 PID 的样本覆盖完整 CTest 区间。原始对照日志为 `phase9-desktop-baseline.log`、`phase9-concurrent-settings/ctest.log`。
 
-生产 Core `2e98e1c` 另完成无设置／设置打开的截图与本地 OCR 对照。两组从真实全局热键进入框选，保存的 160×120 PNG 中心像素均为 `FF14B446`。本地 Provider 在两组均识别出 `TEST 42`。设置打开组的 Core PID 4828 在保存和识别后仍有同一个 Settings PID 6536。首次截图自动化卡在系统文件名控件，另一次试跑未等测试颜色显示；首次 OCR 试跑的隔离 Provider 未启用。修正测试预置后通过。复测原始数据在 `build/ui-architecture/phase9-production-core-ocr-verified-2e98e1c`。生产 Core 内的翻译、长截图、录屏并发及多轮延迟对照仍待测。 [复现命令](ui_performance_execution.md)
+生产 Core `2e98e1c` 另完成无设置／设置打开的截图与本地 OCR 对照。两组从真实全局热键进入框选，保存的 160×120 PNG 中心像素均为 `FF14B446`。本地 Provider 在两组均识别出 `TEST 42`。设置打开组的 Core PID 4828 在保存和识别后仍有同一个 Settings PID 6536。首次截图自动化卡在系统文件名控件，另一次试跑未等测试颜色显示；首次 OCR 试跑的隔离 Provider 未启用。修正测试预置后通过。复测原始数据在 `build/ui-architecture/phase9-production-core-ocr-verified-2e98e1c`。生产 Core 内的其余三项对照结果见下文。 [复现命令](ui_performance_execution.md)
 
 拆分负载后，12 分钟静置／导航／周期保存的晚段私有提交分别变化 −0.16／+0.93／+1.19 MiB。周期保存复测为 +2.16 MiB，快照将后段变化缩小到已有私有地址区间的提交。当前缺少堆分配栈和对象保留关系，无法确认具体来源或泄漏。 [负载拆分报告](ui_optimization_report.md)
 
@@ -28,4 +28,16 @@ CPU/GPU 点采样已完成。WPR 记录受当前 Windows 性能分析策略阻�
 | Core 严格恢复与多轮增长 | 严格恢复未通过，持续增长证据不足 | 关闭后常驻句柄从 182 变为 196，后续 80 轮保持 196。100 轮中预热后私有提交出现轻微上移，未完成分配归因。 [Core 归因](core_resource_attribution.md) |
 | Settings 稳定内存与长期导航 | 建议预算未达到，增长归因未完成 | Ready 后 2 秒完整首屏中位为 82.31／32.59 MiB；有限轮次无法判定是否存在持续增长。 [框架基线](ui_performance_baseline.md) · [导航与长会话](ui_navigation_stress.md) |
 | 空闲性能与渲染 | 点采样完成，首帧、唤醒和能耗证据不足 | 默认堆 30 分钟的三种空闲态 CPU 中位数均为 0%；5 秒点采样无法覆盖短促峰值。 [CPU/GPU 报告](ui_rendering_performance.md) |
-| 启动、交互与功能 | 已跑范围通过，部分生产同实例场景待测 | 解锁后的完整回归 48/48，独立功能进程与 Settings 并行测试 6/6，生产 Core 同实例截图保存和本地 OCR 对照各 2/2。维持现有页面生命周期及默认堆。 [试验结果](ui_optimization_report.md) |
+| 启动、交互与功能 | 已跑功能通过，多轮延迟对照待测 | 解锁后的完整回归 48/48，独立功能进程与 Settings 并行测试 6/6，生产 Core 同实例截图保存、本地 OCR、离线翻译、竖向拼接和定区录屏对照各 2/2。维持现有页面生命周期及默认堆。 [试验结果](ui_optimization_report.md) |
+
+## 生产 Core 同实例插件并发补测
+
+沿用原版 Core 二进制和默认堆设置进程。每个插件场景分别运行无设置和设置打开两组，使用独立应用配置并从真实全局热键进入框选。打开组操作完成后仍由同一个 Core 持有原来的 Settings 子进程。以下是功能对照，每组各一轮。
+
+| 工作流 | 无设置 | 设置打开 |
+|---|---|---|
+| 本地截图翻译 | OCR 得到 TEST 42，离线输出「试 试 42」 | 原文与译文相同 |
+| 竖向长截图 | 160×120 视口移动 32 px 后拼成 160×152 | 同尺寸拼接成功 |
+| 定区 MP4 | H.264，160×120，41 帧，1.359 秒 | H.264，160×120，40 帧，1.320 秒 |
+
+录屏经过完整解码。长截图使用确定性的移动视口验证首拼，滚轮转发由已有单独回归覆盖。翻译验证离线链路与前后一致性。原始记录在 `build/ui-architecture/phase9-prod-{translate,scroll,record}-6`，录屏目录含两份 MP4 与 ffprobe JSON。 [复现方法](ui_performance_execution.md)

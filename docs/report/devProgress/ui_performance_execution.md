@@ -137,3 +137,22 @@ ctest --test-dir build/verify-translation -R $tests --output-on-failure
         'build/verify-translation/plugins/nskry-ocr-provider/package'
     )
 ```
+
+插件并发复测分别运行三个用例，避免其他插件参与。翻译使用已准备好的离线语言包。如果 Windows 用户已设置离线包路径，脚本要求参数与该路径一致，同时检查引擎为离线，保持现有偏好。
+
+```powershell
+$base = 'build/verify-translation/plugins'
+$core = "$d/winui-poc/Default-feature-parity/Nskry.exe"
+foreach ($feature in 'scroll', 'record') {
+    & tools/test_settings_capture_concurrency.ps1 -Executable $core -OutputDirectory "$d/production-$feature-replay" `
+        -PluginDirectories "$base/nskry-$feature/package"
+}
+& tools/test_settings_capture_concurrency.ps1 -Executable $core -OutputDirectory "$d/production-translation-replay" `
+    -PluginDirectories @("$base/nskry-translate/package", "$base/nskry-ocr/package", "$base/nskry-ocr-provider/package") `
+    -OfflineLanguagePacks 'build/translate-languages'
+foreach ($mode in 'baseline', 'settings-open') {
+    $file = "$d/production-record-replay/$mode/recording.mp4"
+    ffprobe -v error -count_frames -select_streams v:0 -show_entries stream=codec_name,width,height,nb_read_frames,duration -of json $file
+    ffmpeg -v error -xerror -i $file -map 0:v:0 -f null NUL
+}
+```

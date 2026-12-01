@@ -2,7 +2,8 @@
 param(
     [Parameter(Mandatory)][string]$Executable,
     [Parameter(Mandatory)][string]$OutputDirectory,
-    [string[]]$PluginDirectories = @()
+    [string[]]$PluginDirectories = @(),
+    [string]$OfflineLanguagePacks
 )
 
 $ErrorActionPreference = 'Stop'
@@ -45,6 +46,16 @@ public static class CaptureTestWindow {
         }, IntPtr.Zero);
         return result;
     }
+    public static IntPtr[] FindStatics(IntPtr parent) {
+        var result = new System.Collections.Generic.List<IntPtr>();
+        EnumChildWindows(parent, (window, ignored) => {
+            var type = new System.Text.StringBuilder(32);
+            GetClassName(window, type, type.Capacity);
+            if (type.ToString() == "Static") result.Add(window);
+            return true;
+        }, IntPtr.Zero);
+        return result.ToArray();
+    }
 }
 '@
 
@@ -55,7 +66,8 @@ function Wait-For([scriptblock]$Probe, [string]$Label) {
         if ($result) { return $result }
         Start-Sleep -Milliseconds 50
     }
-    throw "Timed out waiting for $Label."
+    $windows = if ($core -and !$core.HasExited) { [SettingsResourceProbe]::DescribeWindows($core.Id) }
+    throw "Timed out waiting for $Label. Test Core windows: $windows"
 }
 
 function Find-CoreWindow([string]$Class) {
@@ -71,7 +83,7 @@ function Post([IntPtr]$Window, [int]$Message, [int]$Value, [int]$Position = 0) {
 
 function Select-Region([string]$Shortcut) {
     [Windows.Forms.SendKeys]::SendWait($Shortcut)
-    $selection = Wait-For { Find-CoreWindow 'NskrySelectionWindow' } 'selection from the configured capture hotkey'
+    $selection = Wait-For { Find-CoreWindow 'NskrySelectionWindow' } "selection from $Shortcut"
     $x = $origin.X - $desktop.Left + 40
     $y = $origin.Y - $desktop.Top + 40
     $first = ($y -shl 16) -bor $x
@@ -82,24 +94,80 @@ function Select-Region([string]$Shortcut) {
     $selection
 }
 
+function Read-ControlText([IntPtr]$Window) {
+    if ($Window -eq [IntPtr]::Zero) { return '' }
+    $buffer = [Text.StringBuilder]::new(512)
+    $result = [IntPtr]::Zero
+    $read = [CaptureTestWindow]::ReadWindowText($Window, 0x000d, [IntPtr]512, $buffer, 2, 2000, [ref]$result)
+    if ($read -eq [IntPtr]::Zero) { throw 'Could not read test control.' }
+    $buffer.ToString()
+}
+
+function Assert-SettingsChild {
+    $active = @([SettingsResourceProbe]::Descendants($core.Id, [SettingsResourceProbe]::Snapshot()) |
+        Where-Object Name -eq 'Nskry.Settings.exe' | Select-Object -ExpandProperty Pid)
+    if ($settingsPid -and $settingsPid -notin $active) { throw 'Settings exited during the workflow.' }
+    if (!$settingsPid -and $active) { throw 'Settings unexpectedly opened in the baseline.' }
+}
+
+function Set-SaveDialogPath([IntPtr]$Window, [string]$File) {
+    $edit = Wait-For {
+        $control = [CaptureTestWindow]::FindEdit($Window, $true)
+        if ($control -ne [IntPtr]::Zero) { $control }
+    } 'save file-name control'
+    $result = [IntPtr]::Zero
+    $sent = [CaptureTestWindow]::SendMessageTimeout($edit, 0x000c, [IntPtr]::Zero, $File, 2, 2000, [ref]$result)
+    if ($sent -eq [IntPtr]::Zero -or $result -eq [IntPtr]::Zero) { throw 'Could not set the output file name.' }
+    $save = [SettingsResourceProbe]::GetDlgItem($Window, 1)
+    if ($save -eq [IntPtr]::Zero) { throw 'Save dialog has no confirmation button.' }
+    Post $save 0x00F5 0
+}
+
 $packages = foreach ($package in $PluginDirectories) {
     $source = (Resolve-Path -LiteralPath $package).Path
     $manifest = Get-Content -LiteralPath (Join-Path $source 'manifest.json') -Raw | ConvertFrom-Json
     [pscustomobject]@{ Id = $manifest.id; Version = $manifest.version; Source = $source }
 }
 $hasOcr = 'nskry-ocr' -in $packages.Id -and 'nskry-ocr-provider' -in $packages.Id
-if ($PluginDirectories -and !$hasOcr) { throw 'For OCR, provide both the extraction plugin and the local provider packages.' }
+$hasRecord = 'nskry-record' -in $packages.Id
+$hasTranslation = 'nskry-translate' -in $packages.Id
+$hasScroll = 'nskry-scroll' -in $packages.Id
+if ('nskry-ocr' -in $packages.Id -and !$hasOcr) { throw 'For OCR, provide both the extraction plugin and the local provider packages.' }
+if ($hasTranslation) {
+    if (!$hasOcr -or !$OfflineLanguagePacks) { throw 'Translation requires the local provider, OCR plugin and offline language packs.' }
+    $packs = (Resolve-Path -LiteralPath $OfflineLanguagePacks).Path
+    $preferences = Get-ItemProperty 'HKCU:/Software/Nskry/Plugins/nskry-translate' -ErrorAction SilentlyContinue
+    if ([int]$preferences.PreferredProviderV1 -ne 0 -or [int]$preferences.UseOcrPluginV1 -ne 0) {
+        throw 'Translation requires default offline preferences; existing user preferences were left intact.'
+    }
+    if ([string]$preferences.ModelRoot) {
+        $registeredPacks = (Resolve-Path -LiteralPath $preferences.ModelRoot).Path
+        if ($registeredPacks -ne $packs) { throw "Pass the existing offline language-pack directory as -OfflineLanguagePacks: $registeredPacks" }
+    }
+    $translationPackage = ($packages | Where-Object Id -eq 'nskry-translate').Source
+    if (!(Test-Path -LiteralPath (Join-Path $translationPackage 'engine/nskry-translate-worker.exe'))) {
+        throw 'The translation package has no offline worker.'
+    }
+}
 
 foreach ($mode in 'baseline', 'settings-open') {
     $profile = Join-Path $output $mode
     $config = New-Item -ItemType Directory -Path (Join-Path $profile 'Nskry/config') -Force
-    $hotkeys = @{ 'core.capture' = 'Ctrl+Alt+Shift+F11'; 'core.exit' = ''; 'core.monitor' = '' }
+    $hotkeys = @{ 'core.capture' = 'Ctrl+Alt+Shift+F11'; 'core.save' = 'F6'; 'core.exit' = ''; 'core.monitor' = '' }
     if ($hasOcr) { $hotkeys['plugin.nskry-ocr.launch'] = 'Ctrl+Alt+Shift+F10' }
+    if ($hasRecord) { $hotkeys['plugin.nskry-record.launch'] = 'Ctrl+Alt+Shift+F2' }
+    if ($hasTranslation) { $hotkeys['plugin.nskry-translate.launch'] = 'Ctrl+Alt+Shift+F8' }
+    if ($hasScroll) { $hotkeys['plugin.nskry-scroll.launch'] = 'Ctrl+Alt+Shift+F7' }
     @{ general = @{ run_at_startup = $false; show_startup_hint = $false; notifications = $false; language = 'en' }; hotkeys = $hotkeys } |
         ConvertTo-Json | Set-Content -LiteralPath (Join-Path $config.FullName 'settings.json') -Encoding utf8
     foreach ($package in $packages) {
         $installed = New-Item -ItemType Directory -Path (Join-Path $profile "Nskry/plugins/$($package.Id)") -Force
         Get-ChildItem -LiteralPath $package.Source -Force | Copy-Item -Destination $installed.FullName -Recurse
+    }
+    if ($hasTranslation) {
+        $languageDirectory = Join-Path $profile 'Nskry/plugins/nskry-translate/languages'
+        [void](New-Item -ItemType Directory -Path $languageDirectory -Force)
+        Get-ChildItem -LiteralPath $packs | Copy-Item -Destination $languageDirectory -Recurse -Force
     }
     if ($packages) {
         $registry = foreach ($package in $packages) {
@@ -117,6 +185,7 @@ foreach ($mode in 'baseline', 'settings-open') {
     $main = [IntPtr]::Zero
     $dialog = [IntPtr]::Zero
     $target = $null
+    $scrollImage = $null
     $previousDpi = [CaptureTestWindow]::SetThreadDpiAwarenessContext([IntPtr](-4))
     try {
         if ($previousDpi -eq [IntPtr]::Zero) { throw 'Could not enable physical screen coordinates.' }
@@ -137,9 +206,10 @@ foreach ($mode in 'baseline', 'settings-open') {
         $display = [Windows.Forms.Screen]::PrimaryScreen.WorkingArea
         $desktop = [Windows.Forms.SystemInformation]::VirtualScreen
         $target = [Windows.Forms.Form]::new()
+        $target.Text = 'Nskry fixture target'
         $target.StartPosition = [Windows.Forms.FormStartPosition]::Manual
         $target.FormBorderStyle = [Windows.Forms.FormBorderStyle]::None
-        $target.ShowInTaskbar = $false
+        $target.ShowInTaskbar = $true
         $target.TopMost = $true
         $target.BackColor = [Drawing.Color]::FromArgb(20, 180, 70)
         $target.SetBounds($display.Left + 32, $display.Top + 32, 360, 280)
@@ -162,38 +232,25 @@ foreach ($mode in 'baseline', 'settings-open') {
             [void](Wait-For {
                 [Windows.Forms.Application]::DoEvents()
                 $probeGraphics.CopyFromScreen($origin.X + 120, $origin.Y + 100, 0, 0, $pixelProbe.Size)
-                $pixelProbe.GetPixel(0, 0).ToArgb() -eq $target.BackColor.ToArgb()
+                $color = $pixelProbe.GetPixel(0, 0)
+                $color.G -ge 130 -and $color.R -le 75 -and $color.B -le 110
             } 'visible test target')
         } finally { $probeGraphics.Dispose(); $pixelProbe.Dispose() }
         $selection = Select-Region '^%+{F11}'
-        Start-Sleep -Milliseconds 200
-        if ([SettingsResourceProbe]::GetForegroundWindow() -ne $selection) { throw 'Selection window lost focus.' }
-        [Windows.Forms.SendKeys]::SendWait('^s')
+        Post $selection 0x0100 0x75
         $dialog = Wait-For {
             $window = [SettingsResourceProbe]::FindWindow($core.Id, $false, '#32770', "Nskry $([char]0x2014) Save Screenshot")
             if ($window -ne [IntPtr]::Zero) { $window }
         } 'screenshot save dialog'
-        $fileName = Wait-For {
-            $edit = [CaptureTestWindow]::FindEdit($dialog, $true)
-            if ($edit -ne [IntPtr]::Zero) { $edit }
-        } 'screenshot file-name control'
         $png = Join-Path $profile 'capture.png'
-        $result = [IntPtr]::Zero
-        $setText = [CaptureTestWindow]::SendMessageTimeout($fileName, 0x000c, [IntPtr]::Zero, $png, 2, 2000, [ref]$result)
-        if ($setText -eq [IntPtr]::Zero -or $result -eq [IntPtr]::Zero) { throw 'Could not set the capture file name.' }
-        $save = [SettingsResourceProbe]::GetDlgItem($dialog, 1)
-        if ($save -eq [IntPtr]::Zero) { throw 'Screenshot save dialog has no confirmation button.' }
-        Post $save 0x00F5 0
+        Set-SaveDialogPath $dialog $png
         [void](Wait-For { (Test-Path -LiteralPath $png) -and !(Find-CoreWindow '#32770') } 'saved PNG')
         $image = [Drawing.Bitmap]::new($png)
         try {
             if ($image.Width -ne 160 -or $image.Height -ne 120) { throw 'Saved capture dimensions did not match the drag.' }
             $pixel = $image.GetPixel(80, 60)
             if ($pixel.G -lt 130 -or $pixel.R -gt 75 -or $pixel.B -gt 110) { throw 'The saved PNG did not contain the test target.' }
-            $activeSettings = @([SettingsResourceProbe]::Descendants($core.Id, [SettingsResourceProbe]::Snapshot()) |
-                Where-Object Name -eq 'Nskry.Settings.exe' | Select-Object -ExpandProperty Pid)
-            if ($settingsPid -and $settingsPid -notin $activeSettings) { throw 'Settings exited during capture.' }
-            if (!$settingsPid -and $activeSettings) { throw 'Settings unexpectedly opened in the baseline.' }
+            Assert-SettingsChild
             [pscustomobject]@{
                 Mode = $mode
                 CorePid = $core.Id
@@ -214,19 +271,105 @@ foreach ($mode in 'baseline', 'settings-open') {
                 $window = [CaptureTestWindow]::FindEdit($ocr, $false)
                 if ($window -ne [IntPtr]::Zero) { $window }
             } 'recognized text control'
-            $recognized = [Text.StringBuilder]::new(256)
-            $result = [IntPtr]::Zero
-            $read = [CaptureTestWindow]::ReadWindowText($edit, 0x000d, [IntPtr]256, $recognized, 2, 2000, [ref]$result)
-            if ($read -eq [IntPtr]::Zero -or $recognized.ToString() -notmatch '^TEST\s*42\s*$') { throw "OCR output: $recognized" }
-            $activeSettings = @([SettingsResourceProbe]::Descendants($core.Id, [SettingsResourceProbe]::Snapshot()) |
-                Where-Object Name -eq 'Nskry.Settings.exe' | Select-Object -ExpandProperty Pid)
-            if ($settingsPid -and $settingsPid -notin $activeSettings) { throw 'Settings exited during OCR.' }
-            [pscustomobject]@{ Mode = $mode; CorePid = $core.Id; SettingsPid = $settingsPid; Text = $recognized.ToString() } |
+            $recognized = Read-ControlText $edit
+            if ($recognized -notmatch '^TEST\s*42\s*$') { throw "OCR output: $recognized" }
+            Assert-SettingsChild
+            [pscustomobject]@{ Mode = $mode; CorePid = $core.Id; SettingsPid = $settingsPid; Text = $recognized } |
                 Export-Csv -LiteralPath (Join-Path $output 'ocr.csv') -NoTypeInformation -Append
             Post $ocr 0x0010 0
         }
+        if ($hasRecord) {
+            $target.Activate()
+            $target.Update()
+            [void](Select-Region '^%+{F2}')
+            $record = Wait-For { Find-CoreWindow 'NskryRecordControlV1' } 'recording setup'
+            Post $record 0x0111 1
+            Start-Sleep -Seconds 2
+            Assert-SettingsChild
+            Post $record 0x0111 2
+            $stopped = [SettingsResourceProbe]::GetDlgItem($record, 2)
+            [void](Wait-For { (Read-ControlText $stopped) -match 'Copy file|复制文件' } 'completed recording')
+            Post $record 0x0111 1
+            $dialog = Wait-For { Find-CoreWindow '#32770' } 'recording save dialog'
+            $recordPath = Join-Path $profile 'recording.mp4'
+            Set-SaveDialogPath $dialog $recordPath
+            $mp4 = Wait-For {
+                $file = Get-Item -LiteralPath $recordPath -ErrorAction SilentlyContinue
+                if ($file -and $file.Length -gt 0 -and (Read-ControlText $stopped) -match 'Copy file|复制文件') { $file }
+            } 'saved recording'
+            Assert-SettingsChild
+            [pscustomobject]@{ Mode = $mode; CorePid = $core.Id; SettingsPid = $settingsPid; Mp4Bytes = $mp4.Length } |
+                Export-Csv -LiteralPath (Join-Path $output 'record.csv') -NoTypeInformation -Append
+            Post $record 0x0111 3
+        }
+        if ($hasTranslation) {
+            $target.Activate()
+            $target.Update()
+            [void](Select-Region '^%+{F8}')
+            $translation = Wait-For { Find-CoreWindow 'NskryTranslateV1' } 'translation window in Core'
+            $translated = Wait-For {
+                $value = Read-ControlText ([SettingsResourceProbe]::GetDlgItem($translation, 11))
+                if ($value -match '[\u3400-\u9fff]') { $value }
+            } 'offline Chinese translation'
+            $source = Read-ControlText ([SettingsResourceProbe]::GetDlgItem($translation, 10))
+            if ($source -notmatch 'TEST\s*42') { throw "Unexpected translation source: $source" }
+            Assert-SettingsChild
+            [pscustomobject]@{ Mode = $mode; CorePid = $core.Id; SettingsPid = $settingsPid; Source = $source; Text = $translated } |
+                Export-Csv -LiteralPath (Join-Path $output 'translation.csv') -NoTypeInformation -Append
+            Post $translation 0x0010 0
+        }
+        if ($hasScroll) {
+            $scrollImage = [Drawing.Bitmap]::new(180, 320)
+            $random = [Random]::new(618)
+            $graphics = [Drawing.Graphics]::FromImage($scrollImage)
+            try {
+                for ($y = 0; $y -lt 320; $y += 8) {
+                    for ($x = 0; $x -lt 180; $x += 12) {
+                        $brush = [Drawing.SolidBrush]::new([Drawing.Color]::FromArgb($random.Next(256), $random.Next(256), $random.Next(256)))
+                        try { $graphics.FillRectangle($brush, $x, $y, 12, 8) } finally { $brush.Dispose() }
+                    }
+                }
+            } finally { $graphics.Dispose() }
+            $viewport = [Windows.Forms.Panel]::new()
+            $viewport.SetBounds(35, 35, 180, 130)
+            $picture = [Windows.Forms.PictureBox]::new()
+            $picture.Image = $scrollImage
+            $picture.SetBounds(0, 0, 180, 320)
+            $viewport.Controls.Add($picture)
+            $target.Controls.Add($viewport)
+            $viewport.BringToFront()
+            $target.Activate()
+            $target.Update()
+            [Windows.Forms.Application]::DoEvents()
+            Start-Sleep -Milliseconds 300
+            [void](Select-Region '^%+{F7}')
+            $scroll = Wait-For { Find-CoreWindow 'NskryScrollPanel' } 'long screenshot panel'
+            $direction = [SettingsResourceProbe]::GetDlgItem($scroll, 108)
+            if ($direction -eq [IntPtr]::Zero) { throw 'Long screenshot direction control unavailable.' }
+            Post $direction 0x014e 0
+            Post $scroll 0x0111 (108 -bor (1 -shl 16))
+            Post $scroll 0x0111 105
+            Start-Sleep -Milliseconds 900
+            $picture.Top = -32
+            $target.Update()
+            [Windows.Forms.Application]::DoEvents()
+            $stitched = Wait-For {
+                foreach ($control in [CaptureTestWindow]::FindStatics($scroll)) {
+                    $value = Read-ControlText $control
+                    if ($value -match '(\d+)\s*×\s*(\d+)\s*px' -and [int]$Matches[1] -eq 160 -and [int]$Matches[2] -gt 120) {
+                        $value.Split("`n")[0]
+                        break
+                    }
+                }
+            } 'first stitch with growth beyond the selection'
+            Assert-SettingsChild
+            [pscustomobject]@{ Mode = $mode; CorePid = $core.Id; SettingsPid = $settingsPid; Dimensions = $stitched } |
+                Export-Csv -LiteralPath (Join-Path $output 'scroll.csv') -NoTypeInformation -Append
+            Post $scroll 0x0111 104
+        }
     } finally {
         if ($target) { $target.Dispose() }
+        if ($scrollImage) { $scrollImage.Dispose() }
         if ($previousDpi -ne [IntPtr]::Zero) { [void][CaptureTestWindow]::SetThreadDpiAwarenessContext($previousDpi) }
         if ($dialog -ne [IntPtr]::Zero) {
             [void][SettingsResourceProbe]::PostMessage($dialog, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)
