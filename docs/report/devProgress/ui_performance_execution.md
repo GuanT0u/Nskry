@@ -156,3 +156,18 @@ foreach ($mode in 'baseline', 'settings-open') {
     ffmpeg -v error -xerror -i $file -map 0:v:0 -f null NUL
 }
 ```
+
+### 生产 Core 多轮交互计时
+
+关闭日常 Nskry，并保持桌面解锁且无全屏应用挡住测试窗口。每轮分别新起两个隔离 Core，交替安排无设置、设置打开的先后顺序。两组使用相同构建、插件和测试图案。计时每 50 ms 检查一次是否达到各步骤终点，报告中位数、P95、最大值以及同轮差值中位数。窗口出现指标是脚本观察到窗口的时点，首帧与合成由独立追踪验收。中途失败时保留已经写出的原始行，汇总工具要求每个已观察到的步骤都有完整配对。
+
+```powershell
+$plugins = @('ocr', 'ocr-provider', 'translate', 'record', 'scroll') |
+    ForEach-Object { "build/verify-translation/plugins/nskry-$_/package" }
+$packs = (Get-ItemProperty 'HKCU:/Software/Nskry/Plugins/nskry-translate' -ErrorAction SilentlyContinue).ModelRoot
+if (!$packs) { $packs = 'build/translate-languages' }
+$run = "$d/production-interaction-replay"
+& tools/test_settings_capture_concurrency.ps1 -Executable $core -OutputDirectory $run `
+    -PluginDirectories $plugins -OfflineLanguagePacks $packs -Rounds 12
+python tools/summarize_capture_latency.py "$run/timing.csv" --rounds 12
+```

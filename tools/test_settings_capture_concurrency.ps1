@@ -3,7 +3,8 @@ param(
     [Parameter(Mandatory)][string]$Executable,
     [Parameter(Mandatory)][string]$OutputDirectory,
     [string[]]$PluginDirectories = @(),
-    [string]$OfflineLanguagePacks
+    [string]$OfflineLanguagePacks,
+    [ValidateRange(1, 100)][int]$Rounds = 1
 )
 
 $ErrorActionPreference = 'Stop'
@@ -81,9 +82,11 @@ function Post([IntPtr]$Window, [int]$Message, [int]$Value, [int]$Position = 0) {
     }
 }
 
-function Select-Region([string]$Shortcut) {
+function Select-Region([string]$Shortcut, [string]$Workflow) {
+    $clock = [Diagnostics.Stopwatch]::StartNew()
     [Windows.Forms.SendKeys]::SendWait($Shortcut)
     $selection = Wait-For { Find-CoreWindow 'NskrySelectionWindow' } "selection from $Shortcut"
+    Write-Timing "$Workflow overlay" $clock
     $x = $origin.X - $desktop.Left + 40
     $y = $origin.Y - $desktop.Top + 40
     $first = ($y -shl 16) -bor $x
@@ -94,6 +97,10 @@ function Select-Region([string]$Shortcut) {
     $selection
 }
 
+function Write-Timing([string]$Stage, [Diagnostics.Stopwatch]$Clock) {
+    [pscustomobject]@{ Round = $run.Round; Mode = $mode; Stage = $Stage; Milliseconds = [math]::Round($Clock.Elapsed.TotalMilliseconds, 2) } |
+        Export-Csv -LiteralPath (Join-Path $output 'timing.csv') -NoTypeInformation -Append
+}
 function Read-ControlText([IntPtr]$Window) {
     if ($Window -eq [IntPtr]::Zero) { return '' }
     $buffer = [Text.StringBuilder]::new(512)
@@ -150,8 +157,24 @@ if ($hasTranslation) {
     }
 }
 
-foreach ($mode in 'baseline', 'settings-open') {
-    $profile = Join-Path $output $mode
+$settingsExe = Join-Path (Split-Path $exe) 'settings-poc/Nskry.Settings.exe'
+[void](New-Item -ItemType Directory -Path $output)
+@{
+    Rounds = $Rounds
+    Core = (Get-FileHash -LiteralPath $exe).Hash
+    Settings = (Get-FileHash -LiteralPath $settingsExe).Hash
+    Plugins = @($packages | Select-Object Id, Version)
+    StartedUtc = [DateTime]::UtcNow.ToString('o')
+} | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $output 'metadata.json')
+
+$schedule = for ($round = 1; $round -le $Rounds; $round++) {
+    $order = if ($round % 2) { 'baseline', 'settings-open' } else { 'settings-open', 'baseline' }
+    foreach ($scheduledMode in $order) { @{ Round = $round; Mode = $scheduledMode } }
+}
+foreach ($run in $schedule) {
+    $mode = $run.Mode
+    $directory = if ($Rounds -eq 1) { $mode } else { "round-$($run.Round)-$mode" }
+    $profile = Join-Path $output $directory
     $config = New-Item -ItemType Directory -Path (Join-Path $profile 'Nskry/config') -Force
     $hotkeys = @{ 'core.capture' = 'Ctrl+Alt+Shift+F11'; 'core.save' = 'F6'; 'core.exit' = ''; 'core.monitor' = '' }
     if ($hasOcr) { $hotkeys['plugin.nskry-ocr.launch'] = 'Ctrl+Alt+Shift+F10' }
@@ -236,15 +259,19 @@ foreach ($mode in 'baseline', 'settings-open') {
                 $color.G -ge 130 -and $color.R -le 75 -and $color.B -le 110
             } 'visible test target')
         } finally { $probeGraphics.Dispose(); $pixelProbe.Dispose() }
-        $selection = Select-Region '^%+{F11}'
+        $selection = Select-Region '^%+{F11}' 'Screenshot'
+        $clock = [Diagnostics.Stopwatch]::StartNew()
         Post $selection 0x0100 0x75
         $dialog = Wait-For {
             $window = [SettingsResourceProbe]::FindWindow($core.Id, $false, '#32770', "Nskry $([char]0x2014) Save Screenshot")
             if ($window -ne [IntPtr]::Zero) { $window }
         } 'screenshot save dialog'
+        Write-Timing 'Save dialog' $clock
         $png = Join-Path $profile 'capture.png'
+        $clock.Restart()
         Set-SaveDialogPath $dialog $png
         [void](Wait-For { (Test-Path -LiteralPath $png) -and !(Find-CoreWindow '#32770') } 'saved PNG')
+        Write-Timing 'PNG saved' $clock
         $image = [Drawing.Bitmap]::new($png)
         try {
             if ($image.Width -ne 160 -or $image.Height -ne 120) { throw 'Saved capture dimensions did not match the drag.' }
@@ -265,7 +292,8 @@ foreach ($mode in 'baseline', 'settings-open') {
         if ($hasOcr) {
             $target.Activate()
             $target.Update()
-            [void](Select-Region '^%+{F10}')
+            [void](Select-Region '^%+{F10}' 'OCR')
+            $clock.Restart()
             $ocr = Wait-For { Find-CoreWindow 'NskryOcrResult' } 'OCR result in the same Core'
             $edit = Wait-For {
                 $window = [CaptureTestWindow]::FindEdit($ocr, $false)
@@ -273,6 +301,7 @@ foreach ($mode in 'baseline', 'settings-open') {
             } 'recognized text control'
             $recognized = Read-ControlText $edit
             if ($recognized -notmatch '^TEST\s*42\s*$') { throw "OCR output: $recognized" }
+            Write-Timing 'OCR result' $clock
             Assert-SettingsChild
             [pscustomobject]@{ Mode = $mode; CorePid = $core.Id; SettingsPid = $settingsPid; Text = $recognized } |
                 Export-Csv -LiteralPath (Join-Path $output 'ocr.csv') -NoTypeInformation -Append
@@ -281,14 +310,16 @@ foreach ($mode in 'baseline', 'settings-open') {
         if ($hasRecord) {
             $target.Activate()
             $target.Update()
-            [void](Select-Region '^%+{F2}')
+            [void](Select-Region '^%+{F2}' 'Recording')
             $record = Wait-For { Find-CoreWindow 'NskryRecordControlV1' } 'recording setup'
             Post $record 0x0111 1
             Start-Sleep -Seconds 2
             Assert-SettingsChild
+            $clock.Restart()
             Post $record 0x0111 2
             $stopped = [SettingsResourceProbe]::GetDlgItem($record, 2)
             [void](Wait-For { (Read-ControlText $stopped) -match 'Copy file|复制文件' } 'completed recording')
+            Write-Timing 'Recording finalized' $clock
             Post $record 0x0111 1
             $dialog = Wait-For { Find-CoreWindow '#32770' } 'recording save dialog'
             $recordPath = Join-Path $profile 'recording.mp4'
@@ -305,12 +336,14 @@ foreach ($mode in 'baseline', 'settings-open') {
         if ($hasTranslation) {
             $target.Activate()
             $target.Update()
-            [void](Select-Region '^%+{F8}')
+            [void](Select-Region '^%+{F8}' 'Translation')
+            $clock.Restart()
             $translation = Wait-For { Find-CoreWindow 'NskryTranslateV1' } 'translation window in Core'
             $translated = Wait-For {
                 $value = Read-ControlText ([SettingsResourceProbe]::GetDlgItem($translation, 11))
                 if ($value -match '[\u3400-\u9fff]') { $value }
             } 'offline Chinese translation'
+            Write-Timing 'Offline translation result' $clock
             $source = Read-ControlText ([SettingsResourceProbe]::GetDlgItem($translation, 10))
             if ($source -notmatch 'TEST\s*42') { throw "Unexpected translation source: $source" }
             Assert-SettingsChild
@@ -342,7 +375,7 @@ foreach ($mode in 'baseline', 'settings-open') {
             $target.Update()
             [Windows.Forms.Application]::DoEvents()
             Start-Sleep -Milliseconds 300
-            [void](Select-Region '^%+{F7}')
+            [void](Select-Region '^%+{F7}' 'Scrolling')
             $scroll = Wait-For { Find-CoreWindow 'NskryScrollPanel' } 'long screenshot panel'
             $direction = [SettingsResourceProbe]::GetDlgItem($scroll, 108)
             if ($direction -eq [IntPtr]::Zero) { throw 'Long screenshot direction control unavailable.' }
@@ -350,6 +383,7 @@ foreach ($mode in 'baseline', 'settings-open') {
             Post $scroll 0x0111 (108 -bor (1 -shl 16))
             Post $scroll 0x0111 105
             Start-Sleep -Milliseconds 900
+            $clock.Restart()
             $picture.Top = -32
             $target.Update()
             [Windows.Forms.Application]::DoEvents()
@@ -362,11 +396,16 @@ foreach ($mode in 'baseline', 'settings-open') {
                     }
                 }
             } 'first stitch with growth beyond the selection'
+            Write-Timing 'First stitch' $clock
             Assert-SettingsChild
             [pscustomobject]@{ Mode = $mode; CorePid = $core.Id; SettingsPid = $settingsPid; Dimensions = $stitched } |
                 Export-Csv -LiteralPath (Join-Path $output 'scroll.csv') -NoTypeInformation -Append
             Post $scroll 0x0111 104
         }
+    } catch {
+        [pscustomobject]@{ Round = $run.Round; Mode = $mode; Error = $_.Exception.Message } |
+            Export-Csv -LiteralPath (Join-Path $output 'failures.csv') -NoTypeInformation -Append
+        throw
     } finally {
         if ($target) { $target.Dispose() }
         if ($scrollImage) { $scrollImage.Dispose() }
