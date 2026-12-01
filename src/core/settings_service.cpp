@@ -38,7 +38,10 @@ bool SettingsService::Apply(const UserSettings& next, std::wstring& error, std::
         return false;
     }
     const auto catalog = m_shortcuts();
-    if (!ValidateShortcuts(catalog, next.shortcuts, error) ||
+    const auto& language = previous.settings.language;
+    const bool chinese = language == L"zh-CN" ||
+        (language != L"en" && PRIMARYLANGID(::GetUserDefaultUILanguage()) == LANG_CHINESE);
+    if (!ValidateShortcuts(catalog, next.shortcuts, error, chinese) ||
         !m_hotkeys.ApplyBindings(GlobalShortcutBindings(catalog, next), error)) return false;
 
     const auto restoreBindings = [&] {

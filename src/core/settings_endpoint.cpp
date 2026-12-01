@@ -1,9 +1,12 @@
 #include "core/settings_endpoint.h"
+#include "core/settings_style_fields.h"
+#include "nskry_plugin.h"
 #include <utility>
 
 namespace nskry {
 namespace {
 using Value = json::Value;
+namespace style_fields = settings_wire::style_fields;
 
 Value EncodeSettings(const SettingsSnapshot& snapshot) {
     const auto& value = snapshot.settings;
@@ -11,7 +14,9 @@ Value EncodeSettings(const SettingsSnapshot& snapshot) {
         {L"revision", Value(std::to_wstring(snapshot.revision))}, {L"theme", Value(value.theme)}, {L"language", Value(value.language)},
         {L"runAtStartup", Value(value.runAtStartup)}, {L"notifications", Value(value.notifications)},
         {L"hideMonitorOnSourceFocus", Value(value.hideMonitorOnSourceFocus)}, {L"showStartupHint", Value(value.showStartupHint)},
-        {L"shadowEnabled", Value(value.visuals.shadowEnabled)}, {L"cornersEnabled", Value(value.visuals.cornersEnabled)}});
+        {L"shadowEnabled", Value(value.visuals.shadowEnabled)}, {L"cornersEnabled", Value(value.visuals.cornersEnabled)},
+        {L"visuals", style_fields::Encode(value.visuals)}, {L"interaction", style_fields::Encode(value.interaction)},
+        {L"appVersion", Value(std::wstring(NSKRY_VERSION))}, {L"pluginApi", Value(double(NSKRY_PLUGIN_API_VERSION))}});
 }
 
 bool ReadBool(const Value& object, const wchar_t* key, bool& target) {
@@ -20,7 +25,8 @@ bool ReadBool(const Value& object, const wchar_t* key, bool& target) {
 
 bool ReadSettingsPatch(const Value& payload, UserSettings& target, const std::vector<ShortcutDefinition>& catalog) {
     static constexpr std::wstring_view keys[]{L"revision", L"theme", L"language", L"runAtStartup",
-        L"notifications", L"hideMonitorOnSourceFocus", L"showStartupHint", L"shadowEnabled", L"cornersEnabled", L"shortcuts"};
+        L"notifications", L"hideMonitorOnSourceFocus", L"showStartupHint", L"shadowEnabled", L"cornersEnabled",
+        L"shortcuts", L"visuals", L"interaction"};
     const auto* object = payload.AsObject();
     if (!object || !std::all_of(object->begin(), object->end(), [&](const auto& item) {
         return std::find(std::begin(keys), std::end(keys), item.first) != std::end(keys);
@@ -31,6 +37,10 @@ bool ReadSettingsPatch(const Value& payload, UserSettings& target, const std::ve
         !ReadBool(payload, L"showStartupHint", target.showStartupHint) ||
         !ReadBool(payload, L"shadowEnabled", target.visuals.shadowEnabled) ||
         !ReadBool(payload, L"cornersEnabled", target.visuals.cornersEnabled)) return false;
+    if (const auto* visuals = payload.Find(L"visuals"); visuals && !style_fields::Decode(*visuals, target.visuals))
+        return false;
+    if (const auto* interaction = payload.Find(L"interaction"); interaction && !style_fields::Decode(*interaction, target.interaction))
+        return false;
     if (payload.Find(L"theme") && (!payload.GetString(L"theme", target.theme) ||
         (target.theme != L"system" && target.theme != L"light" && target.theme != L"dark"))) return false;
     if (payload.Find(L"language") && (!payload.GetString(L"language", target.language) ||
@@ -52,9 +62,9 @@ bool ReadSettingsPatch(const Value& payload, UserSettings& target, const std::ve
 } // namespace
 
 SettingsEndpoint::SettingsEndpoint(SettingsService& configuration, SettingsService::ShortcutCatalog shortcuts,
-                                   PluginSnapshot plugins, SetRecording recording)
+                                   PluginSnapshot plugins, SetRecording recording, OpenPluginManager openPluginManager)
     : m_configuration(configuration), m_shortcuts(std::move(shortcuts)), m_plugins(std::move(plugins)),
-      m_recording(std::move(recording)) {}
+      m_recording(std::move(recording)), m_openPluginManager(std::move(openPluginManager)) {}
 
 json::Value SettingsEndpoint::Dispatch(const settings_wire::Request& request) {
     const auto reply = [&](Value value) { return settings_wire::Reply(request.id, std::move(value)); };
@@ -67,11 +77,20 @@ json::Value SettingsEndpoint::Dispatch(const settings_wire::Request& request) {
         for (const auto* method : {L"GetSettings", L"GetHotkeys", L"ApplySettings", L"ListInstalledPlugins",
                                    L"BeginHotkeyCapture", L"EndHotkeyCapture"})
             methods.emplace_back(std::wstring(method));
+        if (m_openPluginManager) methods.emplace_back(std::wstring(L"OpenPluginManager"));
         return reply(Value(Value::Object{{L"methods", Value(std::move(methods))}}));
     }
     if (request.method == L"Ready") return reply(Value(true));
     if (request.method == L"GetSettings") return reply(EncodeSettings(m_configuration.Snapshot()));
     if (request.method == L"ListInstalledPlugins") return reply(m_plugins());
+    if (request.method == L"OpenPluginManager" && m_openPluginManager) {
+        if (m_recordingActive) return error(L"recording", L"Finish shortcut capture before opening the plugin manager.");
+        std::wstring pluginId;
+        if (!request.payload.GetString(L"pluginId", pluginId) || pluginId.size() > 128)
+            return error(L"invalidPlugin", L"The plugin selection is invalid.");
+        m_openPluginManager(std::move(pluginId));
+        return reply(Value(true));
+    }
     if (request.method == L"GetHotkeys") {
         const auto snapshot = m_configuration.Snapshot();
         Value::Array rows;
@@ -79,7 +98,10 @@ json::Value SettingsEndpoint::Dispatch(const settings_wire::Request& request) {
             const auto existing = snapshot.settings.shortcuts.find(definition.id);
             const auto& current = existing == snapshot.settings.shortcuts.end() ? definition.defaultShortcut : existing->second;
             rows.emplace_back(Value::Object{{L"id", Value(definition.id)}, {L"label", Value(definition.label)},
-                {L"value", Value(current)}, {L"default", Value(definition.defaultShortcut)}});
+                {L"value", Value(current)}, {L"default", Value(definition.defaultShortcut)},
+                {L"labelZh", Value(std::wstring(ShortcutLabelZh(definition.id)))},
+                {L"pluginName", Value(definition.pluginName)}, {L"kind", Value(double(definition.kind))},
+                {L"generalJump", Value(definition.generalJump)}});
         }
         return reply(Value(Value::Object{{L"revision", Value(std::to_wstring(snapshot.revision))}, {L"rows", Value(std::move(rows))}}));
     }

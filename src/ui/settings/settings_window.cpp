@@ -37,7 +37,7 @@ SettingsWindow::SettingsWindow(SettingsWindowServices services, std::function<vo
     : m_services(std::move(services)), m_onClosed(std::move(onClosed)) {}
 SettingsWindow::~SettingsWindow() { m_updateLifetime.reset();CancelPluginUpdate();m_inputPage.reset();m_jumpPage.reset();m_interactionPage.reset();if (m_hwnd) ::DestroyWindow(m_hwnd); if (m_font) ::DeleteObject(m_font); if (m_headingFont) ::DeleteObject(m_headingFont); }
 
-void SettingsWindow::Show(HWND owner) {
+void SettingsWindow::Show(HWND owner, std::optional<std::wstring_view> pluginSelection) {
     std::call_once(s_classOnce, [] {
         WNDCLASSEXW wc{}; wc.cbSize = sizeof(wc); wc.lpfnWndProc = WndProc;
         wc.hInstance = ::GetModuleHandleW(nullptr); wc.hCursor = ::LoadCursorW(nullptr, IDC_ARROW);
@@ -56,6 +56,15 @@ void SettingsWindow::Show(HWND owner) {
         ::MulDiv(620, dpi ? dpi : 96, 96), owner, nullptr,
         ::GetModuleHandleW(nullptr), this);
     if (!m_hwnd) return;
+    if (pluginSelection) {
+        SelectPage(2);
+        const auto selected = std::find_if(m_plugins.begin(), m_plugins.end(),
+            [&](const auto& plugin) { return plugin.id == *pluginSelection; });
+        if (selected != m_plugins.end()) {
+            ::SendMessageW(m_pluginList, LB_SETCURSEL, std::distance(m_plugins.begin(), selected), 0);
+            RefreshPluginDetails();
+        }
+    }
     ::ShowWindow(m_hwnd, SW_SHOW);
     ::SetForegroundWindow(m_hwnd);
 }
@@ -386,20 +395,8 @@ void SettingsWindow::CreateControls() {
         ::SendMessageW(m_language, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(label));
     auto definitions = m_services.getShortcuts ? m_services.getShortcuts() : CoreShortcuts();
     if (DesktopUiChinese()) {
-        constexpr std::pair<std::wstring_view, const wchar_t*> labels[] = {
-            {L"core.capture", L"截图"}, {L"core.exit", L"退出"}, {L"core.monitor", L"框选画中画区域"},
-            {L"core.cancel", L"取消框选或标注"}, {L"core.undo", L"撤销标注"}, {L"core.redo", L"重做标注"},
-            {L"core.copy", L"复制选区"}, {L"core.save", L"保存选区"}, {L"core.text.accept", L"确认文字标注"},
-            {L"core.text.cancel", L"取消文字标注"}, {L"core.editor.cancel", L"取消编辑或退出工具"},
-            {L"core.editor.confirm", L"确认切除或文字识别选区"}, {L"core.precision", L"按住以精细调整"},
-            {L"core.editor.zoom", L"编辑器缩放"}, {L"core.editor.pan_x", L"编辑器水平平移"},
-            {L"core.editor.pan_y", L"编辑器垂直平移"},
-        };
-        for (auto &definition : definitions) {
-            const auto match = std::find_if(std::begin(labels), std::end(labels),
-                [&](const auto &item) { return item.first == definition.id; });
-            if (match != std::end(labels)) definition.label = match->second;
-        }
+        for (auto& definition : definitions)
+            if (const auto* label = ShortcutLabelZh(definition.id); *label) definition.label = label;
     }
     m_hotkeyDecor.push_back(::CreateWindowExW(0,L"STATIC",
         UiText(L"Release all keys to finish recording. You can also type a shortcut such as Ctrl+Alt+A. Hold shortcuts accept Alt or Space. Wheel shortcuts can use Shift+Wheel.",

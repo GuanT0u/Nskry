@@ -4,6 +4,7 @@
 #include "core/settings_client.h"
 #include "core/settings_companion.h"
 #include "core/settings_endpoint.h"
+#include "core/settings_style_fields.h"
 #include "core/json.h"
 #include <chrono>
 #include <filesystem>
@@ -171,6 +172,84 @@ bool VerifyProcessIsolation(nskry::SettingsService& service) {
     return Check(service.Snapshot().revision == old.revision, "invalid IPC edit does not alter persisted settings");
 }
 
+bool VerifyPreviewSettings(nskry::SettingsService& service) {
+    using namespace nskry;
+    using json::Value;
+    using namespace settings_wire::style_fields;
+    std::optional<std::wstring> pluginSelection;
+    SettingsEndpoint endpoint(service, CoreShortcuts, [] { return Value(Value::Array{}); }, [](bool) {},
+        [&](std::wstring id) { pluginSelection = std::move(id); });
+    const auto request = [&](const wchar_t* method, Value::Object fields = {}) {
+        return endpoint.Dispatch({1, method, Value(std::move(fields))});
+    };
+    const auto original = service.Snapshot();
+    const auto revision = std::to_wstring(original.revision);
+    const auto rejected = [&](Value::Object fields) {
+        fields.emplace(L"revision", Value(revision));
+        const auto response = request(L"ApplySettings", std::move(fields));
+        std::wstring code;
+        const auto* error = response.Find(L"error");
+        return error && error->GetString(L"code", code) && code == L"invalidSettings" &&
+            service.Snapshot().settings == original.settings;
+    };
+    bool ok = Check(rejected({{L"visuals", Value(Value::Object{{L"shadowOpacity", Value(51.0)}})}}),
+                    "IPC rejects invalid effect ranges without committing");
+    ok &= Check(rejected({{L"interaction", Value(Value::Object{{L"cursorStyle2", Value(1.5)}})}}) &&
+                rejected({{L"interaction", Value(Value::Object{{L"unrecognizedField", Value(true)}})}}),
+                "IPC rejects fractional values and unknown interaction fields");
+    auto visuals = original.settings.visuals;
+    visuals.shadowEnabled = true;
+    visuals.shadowOpacity = 37;
+    visuals.cornerMode = CornerMode::Percent;
+    visuals.cornersEnabled = true;
+    visuals.cornerPercent = 10;
+    auto interaction = original.settings.interaction;
+    interaction.defaultShape = DefaultShape::Ellipse;
+    interaction.cutColor = RGB(20, 30, 40);
+    interaction.cursors[2] = {CursorStyle::Custom, L"D:/Example cursor.ani"};
+    const auto applied = request(L"ApplySettings", {{L"revision", Value(revision)}, {L"visuals", Encode(visuals)},
+        {L"interaction", Encode(interaction)}, {L"showStartupHint", Value(false)},
+        {L"language", Value(std::wstring(L"zh-CN"))}});
+    ok &= Check(applied.Find(L"result") && service.Snapshot().settings.visuals == visuals &&
+                service.Snapshot().settings.interaction == interaction && !service.Snapshot().settings.showStartupHint,
+                "apply multiple preview pages in a single transaction");
+    auto& store = SettingsManager::Instance();
+    json::Value persisted;
+    ok &= Check(json::ParseUtf8File(store.SettingsPath(), persisted) && persisted.Find(L"extension"),
+                "new preview settings preserve existing extension fields");
+    ok &= Check(store.Load() && store.GetUserSettings().visuals == visuals &&
+                store.GetUserSettings().interaction == interaction && !store.GetUserSettings().showStartupHint,
+                "styles persist in the existing on-disk format");
+    const auto settings = request(L"GetSettings");
+    const auto* snapshot = settings.Find(L"result");
+    ok &= Check(snapshot && snapshot->Find(L"visuals") && *snapshot->Find(L"visuals") == Encode(visuals) &&
+                       snapshot->Find(L"interaction") && *snapshot->Find(L"interaction") == Encode(interaction),
+                "preview snapshots round-trip window and input styles");
+    const auto conflict = request(L"ApplySettings", {{L"revision", Value(std::to_wstring(service.Snapshot().revision))},
+        {L"shortcuts", Value(Value::Object{{L"core.editor.pan_y", Value(std::wstring(L"Wheel"))}})}});
+    std::wstring message;
+    const auto* conflictError = conflict.Find(L"error");
+    ok &= Check(conflictError && conflictError->GetString(L"message", message) &&
+                message.find(ShortcutLabelZh(L"core.editor.pan_y")) != std::wstring::npos,
+                "shortcut conflicts use the active settings language");
+    const auto hotkeys = request(L"GetHotkeys");
+    const auto* rows = hotkeys.Find(L"result")->Find(L"rows")->AsArray();
+    std::wstring label;
+    unsigned kind{};
+    ok &= Check(rows && !rows->empty() && rows->front().GetString(L"labelZh", label) && !label.empty() &&
+        rows->front().GetUnsigned(L"kind", kind) && kind == unsigned(input::Kind::Global), "preview receives hotkey kinds and labels");
+    request(L"BeginHotkeyCapture");
+    ok &= Check(request(L"OpenPluginManager", {{L"pluginId", Value(std::wstring(L"nskry-scroll"))}}).Find(L"error") &&
+                !pluginSelection, "plugin handoff waits for recording to finish");
+    request(L"EndHotkeyCapture");
+    ok &= Check(request(L"OpenPluginManager").Find(L"error") && !pluginSelection &&
+                request(L"OpenPluginManager", {{L"pluginId", Value(std::wstring(L"nskry-scroll"))}}).Find(L"result") &&
+                pluginSelection == L"nskry-scroll", "only a valid plugin handoff reaches Core");
+    std::wstring error;
+    const auto current = service.Snapshot();
+    return Check(service.Apply(original.settings, error, current.revision), "restore test settings") && ok;
+}
+
 bool VerifySettingsService(nskry::HotkeyManager& hotkeys) {
     using namespace nskry;
     const auto folder = std::filesystem::absolute(
@@ -208,11 +287,14 @@ bool VerifySettingsService(nskry::HotkeyManager& hotkeys) {
                 "existing extension fields survive settings commits");
     draft.shortcuts[L"core.monitor"] = L"Ctrl+C";
     ok &= Check(!service.Apply(draft, error, applied.revision) && commits == 1, "shortcut conflict rejected by Core");
+    ok &= VerifyPreviewSettings(service);
+    const auto restored = service.Snapshot();
+    const int commitsBeforeFailure = commits;
     draft = applied.settings;
     draft.runAtStartup = true;
     std::ofstream(file) << "unreadable settings";
-    ok &= Check(!service.Apply(draft, error, applied.revision) && service.Snapshot().settings == applied.settings &&
-                   service.Snapshot().revision == applied.revision && commits == 1 &&
+    ok &= Check(!service.Apply(draft, error, restored.revision) && service.Snapshot().settings == restored.settings &&
+                   service.Snapshot().revision == restored.revision && commits == commitsBeforeFailure &&
                    startupCalls == std::vector<bool>{true, false}, "save failure rolls back Core state and startup registration");
     ok &= VerifyProcessIsolation(service);
     return ok;

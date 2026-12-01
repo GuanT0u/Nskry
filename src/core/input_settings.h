@@ -26,6 +26,20 @@ inline std::vector<ShortcutDefinition> CoreShortcuts() {
             {L"core.editor.pan_x", L"Editor horizontal pan", L"Shift+Wheel", {}, {}, K::Wheel},
             {L"core.editor.pan_y", L"Editor vertical pan", L"Alt+Wheel", {}, {}, K::Wheel}};
 }
+inline const wchar_t* ShortcutLabelZh(std::wstring_view id) {
+    constexpr std::pair<std::wstring_view, const wchar_t*> labels[] = {
+        {L"core.capture", L"截图"}, {L"core.exit", L"退出"}, {L"core.monitor", L"框选画中画区域"},
+        {L"core.cancel", L"取消框选或标注"}, {L"core.undo", L"撤销标注"}, {L"core.redo", L"重做标注"},
+        {L"core.copy", L"复制选区"}, {L"core.save", L"保存选区"}, {L"core.text.accept", L"确认文字标注"},
+        {L"core.text.cancel", L"取消文字标注"}, {L"core.editor.cancel", L"取消编辑或退出工具"},
+        {L"core.editor.confirm", L"确认切除或文字识别选区"}, {L"core.precision", L"按住以精细调整"},
+        {L"core.editor.zoom", L"编辑器缩放"}, {L"core.editor.pan_x", L"编辑器水平平移"},
+        {L"core.editor.pan_y", L"编辑器垂直平移"},
+    };
+    const auto match = std::find_if(std::begin(labels), std::end(labels),
+        [&](const auto& entry) { return entry.first == id; });
+    return match == std::end(labels) ? L"" : match->second;
+}
 // Product launch placeholders only. Installed DLL-local bindings must come from its manifest.
 inline void AddBuiltinCapturePlaceholders(std::vector<ShortcutDefinition> &rows) {
     struct CapturePlugin {
@@ -43,7 +57,8 @@ inline void AddBuiltinCapturePlaceholders(std::vector<ShortcutDefinition> &rows)
     }
 }
 inline bool ValidateShortcuts(const std::vector<ShortcutDefinition> &definitions,
-                              const std::unordered_map<std::wstring, std::wstring> &values, std::wstring &error) {
+                              const std::unordered_map<std::wstring, std::wstring> &values, std::wstring &error,
+                              bool chinese = false) {
     error.clear();
     struct Used {
         input::Chord chord;
@@ -56,10 +71,13 @@ inline bool ValidateShortcuts(const std::vector<ShortcutDefinition> &definitions
         const auto text = it == values.end() ? row.defaultShortcut : it->second;
         if (text.empty())
             continue;
+        const auto* localized = chinese ? ShortcutLabelZh(row.id) : L"";
+        const auto label = *localized ? std::wstring(localized) : row.label;
         input::Chord c;
         if (!input::Parse(text, row.kind, c)) {
-            error = L"Invalid shortcut for " + row.label +
-                    L". Use modifiers and one main key; wheel rows use e.g. Shift+Wheel.";
+            error = chinese ? L"「" + label + L"」的快捷键无效。请使用修饰键与一个主键。滚轮快捷键可使用 Shift+Wheel。"
+                            : L"Invalid shortcut for " + label +
+                                  L". Use modifiers and one main key. For wheel shortcuts, try Shift+Wheel.";
             return false;
         }
         std::wstring scope = row.pluginId.empty() ? L"core.annotation" : row.pluginId;
@@ -73,11 +91,11 @@ inline bool ValidateShortcuts(const std::vector<ShortcutDefinition> &definitions
                                   (old.kind == input::Kind::Key || old.kind == input::Kind::Global);
             if (c.modifiers == old.chord.modifiers && c.key == old.chord.key && c.wheel == old.chord.wheel &&
                 ((global && keyKinds) || (scope == old.scope && row.kind == old.kind))) {
-                error = L"Conflicting shortcuts: " + old.label + L" / " + row.label;
+                error = (chinese ? L"快捷键冲突：" : L"Conflicting shortcuts: ") + old.label + L" / " + label;
                 return false;
             }
         }
-        used.push_back({c, row.kind, scope, row.label});
+        used.push_back({c, row.kind, scope, label});
     }
     return true;
 }

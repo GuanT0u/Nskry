@@ -13,5 +13,6 @@
 
 - 传输采用 Win32 本地消息模式命名管道。每个消息是一个 UTF-8 JSON 对象，上限 512 KiB。信封含 `protocolVersion`、`requestId`、`method` 与 `payload`。单个连接最多有一条请求等待处理。回复包含 `result` 或结构化 `error`。
 - 管道名称每次生成，ACL 使用当前登录会话 SID并拒绝远程客户端。服务端另外校验命名管道对端 PID 与实际启动的子进程匹配。创建暂停的子进程后先加入 Job，再恢复。客户端退出或断线时回收连接，Core 退出时 Job 清理仍存活的试验进程。
-- `Hello` 协商版本，`Ready` 表示首屏已经呈现。允许的方法为 `GetSettings`、`GetHotkeys`、`ApplySettings`、`ListInstalledPlugins` 和热键录入的开始、结束。字符串 revision 由 Core 返回，客户端只需原样带回。旧插件专用设置、安装更新与声明式 schema 继续归原有路径及后续阶段负责。
+- `Hello` 协商版本，`Ready` 表示首屏已经呈现。配置方法为 `GetSettings`、`GetHotkeys`、`ApplySettings`。字符串 revision 由 Core 返回，客户端只需原样带回。窗口效果和输入外观使用独立的 `visuals`、`interaction` 对象，Core 校验字段和值，继续使用现有配置文件及保存事务。
+- `BeginHotkeyCapture` 和 `EndHotkeyCapture` 控制当前连接的录制租约。插件页使用 `ListInstalledPlugins` 读取静态元数据。用户点「打开插件管理」后，`OpenPluginManager` 记录所选插件，Core 等预览进程退出后打开原生插件管理页。插件管理操作、专用界面与重启由原有流程处理。
 - Core 与客户端的传输逻辑可以独立构建。Windows App SDK 只由试验客户端项目引用。

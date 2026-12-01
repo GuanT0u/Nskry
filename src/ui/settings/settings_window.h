@@ -9,6 +9,7 @@
 #include <string>
 #include <vector>
 #include <memory>
+#include <optional>
 #include "ui/settings/input_page.h"
 #include "ui/settings/interaction_page.h"
 
@@ -47,7 +48,7 @@ class SettingsWindow {
 public:
     SettingsWindow(SettingsWindowServices services, std::function<void()> onClosed);
     ~SettingsWindow();
-    void Show(HWND owner);
+    void Show(HWND owner, std::optional<std::wstring_view> pluginSelection = std::nullopt);
     bool HandleInput(const MSG &message);
 
 private:

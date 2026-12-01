@@ -58,6 +58,7 @@ static std::unique_ptr<nskry::SelectionWindow>   g_selectionWindow;
 static std::unique_ptr<nskry::SettingsWindow>    g_settingsWindow;
 static std::unique_ptr<nskry::SettingsCompanion> g_settingsCompanion;
 static nskry::SettingsEndpoint*                   g_settingsEndpoint = nullptr;
+static std::optional<std::wstring>               g_settingsPluginSelection;
 static std::wstring                               g_settingsCompanionPath;
 static std::unique_ptr<nskry::LongImageCropWindow> g_longImageEditor;
 static std::vector<std::unique_ptr<nskry::PinWindow>> g_pins;
@@ -85,7 +86,7 @@ static constexpr UINT WM_SETTINGS_COMPANION_CLOSED = WM_APP + 46;
 static LRESULT CALLBACK MainWndProc(HWND, UINT, WPARAM, LPARAM);
 static void ShowSelectionOverlay(nskry::SelectionAction direct=nskry::SelectionAction::Cancel,std::wstring pluginId={});
 static void ShowSettings();
-static void ShowNativeSettings();
+static void ShowNativeSettings(std::optional<std::wstring_view> pluginSelection = std::nullopt);
 static void OnSelectionComplete(nskry::SelectionAction action, nskry::SelectionResult result);
 static void StartPiP(HWND targetHwnd, nskry::CropRegion crop, RECT screenRegion, nskry::AnnotationEngine engine = {});
 static void CleanupPip();
@@ -385,7 +386,9 @@ int WINAPI wWinMain(
     settingsServices.getOfficialPluginsPageUrl = [&settings]() { return settings.GetOfficialPluginsPageUrl(); };
     g_settingsServices = &settingsServices;
     std::optional<nskry::SettingsEndpoint> settingsEndpoint;
-    if (pCmdLine && std::wstring_view(pCmdLine) == L"--settings-poc") {
+    const std::wstring_view launchOptions = pCmdLine ? pCmdLine : L"";
+    const bool openPreview = launchOptions == L"--settings-poc --open-settings";
+    if (launchOptions == L"--settings-poc" || openPreview) {
         std::wstring modulePath(32768, L'\0');
         const auto length = ::GetModuleFileNameW(nullptr, modulePath.data(), static_cast<DWORD>(modulePath.size()));
         if (length && length < modulePath.size()) {
@@ -398,9 +401,12 @@ int WINAPI wWinMain(
                 for (const auto& plugin : settingsServices.getPlugins())
                     plugins.emplace_back(Value::Object{{L"id", Value(plugin.id)}, {L"name", Value(plugin.name)},
                         {L"version", Value(plugin.version)}, {L"description", Value(plugin.description)},
-                        {L"enabled", Value(plugin.enabled)}, {L"status", Value(plugin.status)}});
+                        {L"author", Value(plugin.author)}, {L"enabled", Value(plugin.enabled)},
+                        {L"status", Value(plugin.status)}});
                 return Value(std::move(plugins));
-            }, settingsServices.setRecording);
+            }, settingsServices.setRecording, [](std::wstring pluginId) {
+                g_settingsPluginSelection = std::move(pluginId);
+            });
             g_settingsEndpoint = &*settingsEndpoint;
             g_settingsCompanion = std::make_unique<nskry::SettingsCompanion>(g_mainHwnd,
                 WM_SETTINGS_REQUEST, WM_SETTINGS_COMPANION_CLOSED);
@@ -434,6 +440,8 @@ int WINAPI wWinMain(
             settings.Save();
         }
     }
+
+    if (openPreview) ShowSettings();
 
     // Message loop
     MSG msg{};
@@ -569,7 +577,10 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_SETTINGS_COMPANION_CLOSED:
         if (g_settingsCompanion && g_settingsEndpoint) {
             g_settingsEndpoint->Disconnect();
-            if (g_settingsCompanion->HandleClosed()) ShowNativeSettings();
+            auto selection = std::exchange(g_settingsPluginSelection, std::nullopt);
+            const bool fallback = g_settingsCompanion->HandleClosed();
+            if (selection) ShowNativeSettings(*selection);
+            else if (fallback) ShowNativeSettings();
         }
         return 0;
     case WM_LONG_IMAGE_EDITOR_CLOSED:
@@ -627,12 +638,12 @@ static void ShowSettings() {
     ShowNativeSettings();
 }
 
-static void ShowNativeSettings() {
+static void ShowNativeSettings(std::optional<std::wstring_view> pluginSelection) {
     if (!g_settingsServices || g_settingsWindow) return;
     g_settingsWindow = std::make_unique<nskry::SettingsWindow>(*g_settingsServices, []() {
         ::PostMessageW(g_mainHwnd, WM_SETTINGS_CLOSED, 0, 0);
     });
-    g_settingsWindow->Show(g_mainHwnd);
+    g_settingsWindow->Show(g_mainHwnd, pluginSelection);
 }
 
 static void CleanupPip() {

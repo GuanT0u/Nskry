@@ -20,6 +20,7 @@ public:
     explicit Value(std::wstring value) : m_data(std::move(value)) {}
     explicit Value(Array value) : m_data(std::move(value)) {}
     explicit Value(Object value) : m_data(std::move(value)) {}
+    bool operator==(const Value&) const = default;
 
     bool IsNull() const { return std::holds_alternative<std::nullptr_t>(m_data); }
     bool IsBool() const { return std::holds_alternative<bool>(m_data); }

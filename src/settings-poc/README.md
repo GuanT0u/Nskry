@@ -2,6 +2,8 @@
 
 原型使用 C++/WinRT、Windows App SDK 2.7.0 和应用本地运行时。它单独构建，产物放进 Core 旁的 `settings-poc` 目录，通过 `Nskry.exe --settings-poc` 从系统托盘打开。默认启动路径使用原生设置。
 
+从命令行启动时，可以用 `Nskry.exe --settings-poc --open-settings` 直接打开预览。
+
 ## 构建
 
 使用 Visual Studio 的 C++ 桌面工具链、Windows SDK 10.0.26100.0、MSBuild 和 NuGet CLI。在仓库根目录执行以下命令。Core 使用仓库现有 CMake 构建，以下用 `build/desktop-ui` 作为 Release 输出目录。
@@ -26,6 +28,8 @@ build/desktop-ui/NskryInputSettingsTests.exe --measure-companion build/ui-archit
 
 ## 原型范围
 
-- 常规页和外观页可向 Core 写入设置。快捷键由 Core 使用现有规则校验。
-- 插件页从静态元数据显示安装项、版本和启用状态。专用插件设置、安装更新和声明式 schema 继续由现有功能与后续阶段负责。
+- 常规、外观、输入外观和快捷键通过 Core 保存。切换页面保留编辑内容，「应用」一次提交各页的更改。关闭时可以保存、放弃或继续编辑。
+- 常规页的快捷键可以跳到对应项目。快捷键支持录制、手动输入和清除，Core 校验冲突并在录制完成、取消或连接断开后恢复全局快捷键。
+- 插件页读取静态安装元数据。「打开插件管理」关闭预览并打开原生插件页，保留所选插件。安装、更新、卸载、插件专用设置和重启继续沿用原生流程。声明式插件设置由后续阶段接入。
+- 关于页从 Core 读取应用版本和插件 API 版本。
 - WinUI 只出现在该项目。通信及回退约定见 [独立设置进程](../../docs/architecture/settings_process.md)。
