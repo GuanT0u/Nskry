@@ -366,35 +366,52 @@ public static class SettingsResourceProbe
     public sealed class Collector
     {
         readonly uint core;
+        readonly Dictionary<uint, Entry> initial = new Dictionary<uint, Entry>();
         // Track previously identified descendants even if their parent has since exited.
         readonly Dictionary<uint, long> known = new Dictionary<uint, long>();
         readonly object gate = new object();
-        public Collector(uint corePid) { core = corePid; }
+        public Collector(uint corePid)
+        {
+            core = corePid;
+            foreach (var entry in Snapshot()) initial.Add(entry.Pid, entry);
+        }
 
         public ProcessSample[] Collect()
         {
             lock (gate)
             {
                 Entry[] entries = Snapshot();
-                var tree = new HashSet<uint> { core };
-                foreach (var item in Descendants(core, entries)) tree.Add(item.Pid);
-                var samples = new List<ProcessSample>();
+                var currentPids = new HashSet<uint>();
+                foreach (var entry in entries) currentPids.Add(entry.Pid);
+                var departed = new List<uint>();
+                foreach (uint pid in initial.Keys)
+                    if (!currentPids.Contains(pid)) departed.Add(pid);
+                foreach (uint pid in departed) initial.Remove(pid);
+                var tree = new Dictionary<uint, ProcessSample>();
                 foreach (var item in entries)
                 {
-                    long creation;
-                    if (tree.Contains(item.Pid))
+                    if (item.Pid == core || known.ContainsKey(item.Pid))
                     {
                         var sample = Read(item);
-                        samples.Add(sample);
-                        if (sample.CreationFileTime > 0) known[item.Pid] = sample.CreationFileTime;
-                    }
-                    else if (known.TryGetValue(item.Pid, out creation))
-                    {
-                        var sample = Read(item);
-                        if (creation == sample.CreationFileTime) samples.Add(sample);
+                        if (item.Pid == core || known[item.Pid] == sample.CreationFileTime)
+                            tree.Add(item.Pid, sample);
                     }
                 }
-                return samples.ToArray();
+                foreach (var item in Descendants(core, entries))
+                {
+                    if (tree.ContainsKey(item.Pid) || !tree.TryGetValue(item.ParentPid, out var parent)) continue;
+                    var sample = Read(item);
+                    // Windows retains a numeric parent PID even after that PID is reused.
+                    if (sample.CreationFileTime > 0 && sample.CreationFileTime < parent.CreationFileTime) continue;
+                    if (sample.CreationFileTime == 0 && initial.TryGetValue(item.Pid, out var old) &&
+                        item.ParentPid == old.ParentPid && item.Name == old.Name) continue;
+                    tree.Add(item.Pid, sample);
+                }
+                foreach (var sample in tree.Values)
+                    if (sample.CreationFileTime > 0) known[sample.Pid] = sample.CreationFileTime;
+                var samples = new ProcessSample[tree.Count];
+                tree.Values.CopyTo(samples, 0);
+                return samples;
             }
         }
     }

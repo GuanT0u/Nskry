@@ -26,3 +26,5 @@ $d = 'build/ui-architecture'
     -BuildCommit 2e98e1c -OutputDirectory "$d/render-admin-replay" `
     -PluginDirectories 'build/verify-translation/plugins/nskry-scroll/package','build/verify-translation/plugins/nskry-record/package'
 ```
+
+100 轮复测结束后，用同一个追踪脚本重新尝试启动记录。WPR 仍返回 `0xc5585011`，没有生成 ETL。此次证据位于 `build/ui-architecture/phase8-render-privilege-recheck/start.log`。
