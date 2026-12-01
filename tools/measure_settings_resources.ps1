@@ -10,6 +10,7 @@ param(
     [ValidateRange(0, 1000)][int]$FourPageLoops = 30,
     [ValidateSet(1, 5, 30)][int]$CloseSampleSeconds = 30,
     [string]$HandleInventoryExecutable,
+    [ValidateRange(1, 100)][int[]]$HandleInventoryRounds,
     [switch]$NavigationHandleInventory,
     [switch]$LongSessionRegionInventory,
     [ValidateRange(0, 3600)][int]$LongSessionSeconds = 0,
@@ -72,6 +73,7 @@ $os = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
     CloseSampleSeconds = $CloseSampleSeconds
     OpenVia = if ($FixtureOpenCommand) { 'core.settings command in disposable fixture' } else { 'tray' }
     HandleInventory = if ($inventory) { Get-FileHash -LiteralPath $inventory }
+    HandleInventoryRounds = @($HandleInventoryRounds)
     NavigationHandleInventory = [bool]$NavigationHandleInventory
     LongSessionRegionInventory = [bool]$LongSessionRegionInventory
     BatchOrder = $BatchOrder
@@ -147,6 +149,7 @@ function Stop-Core($Core, [IntPtr]$MainWindow) {
 
 function Save-HandleInventory($Context, [string]$Stage) {
     if (!$inventory) { return }
+    if ($HandleInventoryRounds -and $Context.Round -notin $HandleInventoryRounds) { return }
     $name = "handles-b$($Context.Batch)-r$($Context.Round)-$Stage.csv"
     & $inventory $Context.Core > (Join-Path $output $name)
     if ($LASTEXITCODE -ne 0) { throw "Core handle snapshot failed: $name" }
