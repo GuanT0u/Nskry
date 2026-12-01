@@ -58,3 +58,26 @@ foreach ($seconds in 1800, 3600) {
 ```
 
 长会话以实际关闭结果、进程身份及样本完整性检查验收。CPU 计为一个逻辑处理器的百分比，较迟的样本单独统计。GPU 引擎百分比按实例报告，不累加跨引擎百分比。计数器时点不能代替 ETW 的唤醒、上下文切换和合成轨迹。长会话里只读取插件元数据，实际插件执行与并发由真实场景回归单独验收。
+
+可用相同构建拆分长会话负载。下列三组应保持相同窗口和桌面环境，每组用新进程、独立配置，关闭 GPU 计数以减少额外采样开销。
+
+```powershell
+foreach ($workload in 'Idle', 'Navigation', 'Save') {
+    $run = "$d/attribution-$workload-replay"
+    & tools/measure_settings_resources.ps1 @common -RoundsPerBatch 1 -BaselineSeconds 15 `
+        -CloseSampleSeconds 5 -LongSessionSeconds 720 -LongSessionWorkload $workload -OutputDirectory $run
+    python tools/summarize_settings_session.py $run
+}
+```
+
+`Idle` 停留在常规页，`Navigation` 切四页并滚动，`Save` 停在快捷键页并周期切换、写回撤销键。每个周期 120 秒，内存对照使用第 4–8 分钟和第 8–12 分钟中位数。该实验能检验几种负载各自是否复现增长，无法提供内存分配调用栈。
+
+同桌面并行回归先在解锁桌面运行下列测试，然后在第二个 PowerShell 会话启动 90 秒的 `Idle` 组。待该组写出首条 Settings 进程采样，在原会话重跑同一组测试。记录 CTest 起止 UTC 时间并比对 Settings 进程采样。
+
+```powershell
+$tests = '^(NskryMonitorFrameTests|NskryOcrWorkflow|NskryOcrTranslationIntegrationTests|NskryTranslationOfflineTests|NskryScrollVirtualCursorTests|NskryRecordCaptureTests)$'
+ctest --test-dir build/verify-translation -R $tests --output-on-failure
+# 第二个 PowerShell 会话使用上面的 $common
+& tools/measure_settings_resources.ps1 @common -RoundsPerBatch 1 -BaselineSeconds 0 `
+    -CloseSampleSeconds 5 -LongSessionSeconds 90 -LongSessionWorkload Idle -OutputDirectory "$d/concurrent-replay"
+```

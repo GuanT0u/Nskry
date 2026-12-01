@@ -12,6 +12,7 @@ param(
     [string]$HandleInventoryExecutable,
     [switch]$NavigationHandleInventory,
     [ValidateRange(0, 3600)][int]$LongSessionSeconds = 0,
+    [ValidateSet('Mixed', 'Idle', 'Navigation', 'Save')][string]$LongSessionWorkload = 'Mixed',
     [switch]$GpuCounters,
     [switch]$FixtureOpenCommand,
     [ValidateSet('Win32', 'WinUI', 'Win32-WinUI-Win32-WinUI')][string]$BatchOrder = 'Win32-WinUI-Win32-WinUI',
@@ -62,6 +63,7 @@ $os = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
     BaselineSeconds = $BaselineSeconds
     FourPageLoops = $FourPageLoops
     LongSessionSeconds = $LongSessionSeconds
+    LongSessionWorkload = $LongSessionWorkload
     GpuCounters = [bool]$GpuCounters
     CloseSampleSeconds = $CloseSampleSeconds
     OpenVia = if ($FixtureOpenCommand) { 'core.settings command in disposable fixture' } else { 'tray' }
@@ -402,11 +404,20 @@ function Save-GpuCounters($Samples, [string]$Stage, [int]$TargetMs) {
 function Measure-LongSession($View, $Collector, $Context, [string]$ProfilePath) {
     $clock = [Diagnostics.Stopwatch]::StartNew()
     $configPath = Join-Path $ProfilePath 'Nskry/config/settings.json'
+    if ($LongSessionWorkload -eq 'Save') {
+        [void](Select-SettingsPage $View 'WinUI' 'Hotkeys')
+    }
     for ($second = 0; $second -lt $LongSessionSeconds; $second += 5) {
         $targetMs = $second * 1000
         Wait-Until $clock $targetMs
         if (![SettingsResourceProbe]::IsWindow($View.Window)) { throw 'The long-session Settings window exited early.' }
         $phase = $second % 120
+        $phase = switch ($LongSessionWorkload) {
+            Mixed { $phase }
+            Idle { 0 }
+            Navigation { if ($phase -in 30, 40, 55, 65) { $phase } else { 0 } }
+            Save { if ($phase -eq 45) { $phase } else { 0 } }
+        }
         $actionStart = if ($phase -in 30, 40, 45, 55, 65, 75, 95) { $collector.Collect() }
         $actionClock = if ($actionStart) { [Diagnostics.Stopwatch]::StartNew() }
         switch ($phase) {

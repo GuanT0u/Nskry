@@ -31,6 +31,13 @@ def summarize(root):
     rounds = read(root / "rounds.csv")
     rows = read(root / "long-session.csv")
     expected = set(range(0, metadata["LongSessionSeconds"] * 1000, 5000))
+    workload = metadata.get("LongSessionWorkload", "Mixed")
+    action_schedule = {
+        "Mixed": ACTIONS,
+        "Idle": {},
+        "Navigation": {second: ACTIONS[second] for second in (30, 40, 55, 65)},
+        "Save": {45: ACTIONS[45]},
+    }[workload]
     grouped = defaultdict(lambda: defaultdict(list))
     previous = {}
     observed = defaultdict(set)
@@ -49,7 +56,7 @@ def summarize(root):
         if role == "Settings":
             target = int(row["TargetMs"])
             delays.append(elapsed - target)
-            expected_action = ACTIONS.get(target // 1000 % 120)
+            expected_action = action_schedule.get(target // 1000 % 120)
             if expected_action:
                 if stage != expected_action:
                     raise ValueError(f"Expected {expected_action} at {target} ms, observed {stage}.")
@@ -100,7 +107,7 @@ def summarize(root):
             action_cpu[key].append(int(row["CpuTime100ns"]) / 10000)
     trend = {}
     duration = metadata["LongSessionSeconds"]
-    if duration >= 1800:
+    if duration >= 720:
         for role in ("Core", "Settings"):
             trend[role] = {}
             role_rows = [row for row in rows if row["State"] == "alive" and row["Role"] == role]
