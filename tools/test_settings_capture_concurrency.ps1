@@ -60,9 +60,9 @@ public static class CaptureTestWindow {
 }
 '@
 
-function Wait-For([scriptblock]$Probe, [string]$Label) {
+function Wait-For([scriptblock]$Probe, [string]$Label, [int]$TimeoutMs = 8000) {
     $clock = [Diagnostics.Stopwatch]::StartNew()
-    while ($clock.ElapsedMilliseconds -lt 8000) {
+    while ($clock.ElapsedMilliseconds -lt $TimeoutMs) {
         $result = & $Probe
         if ($result) { return $result }
         Start-Sleep -Milliseconds 50
@@ -225,6 +225,11 @@ foreach ($run in $schedule) {
                 }
             } 'WinUI Settings child'
         }
+        if ($settingsPid) {
+            # The preview title can be set before the last activation pass.
+            # Settle before showing the target so a late activation cannot cover it.
+            Start-Sleep -Milliseconds 1000
+        }
         # A known solid target avoids collecting pixels from other desktop apps.
         $display = [Windows.Forms.Screen]::PrimaryScreen.WorkingArea
         $desktop = [Windows.Forms.SystemInformation]::VirtualScreen
@@ -306,6 +311,7 @@ foreach ($run in $schedule) {
             [pscustomobject]@{ Mode = $mode; CorePid = $core.Id; SettingsPid = $settingsPid; Text = $recognized } |
                 Export-Csv -LiteralPath (Join-Path $output 'ocr.csv') -NoTypeInformation -Append
             Post $ocr 0x0010 0
+            [void](Wait-For { !(Find-CoreWindow 'NskryOcrResult') } 'OCR window closure')
         }
         if ($hasRecord) {
             $target.Activate()
@@ -324,14 +330,16 @@ foreach ($run in $schedule) {
             $dialog = Wait-For { Find-CoreWindow '#32770' } 'recording save dialog'
             $recordPath = Join-Path $profile 'recording.mp4'
             Set-SaveDialogPath $dialog $recordPath
+            $closeRecording = [SettingsResourceProbe]::GetDlgItem($record, 3)
             $mp4 = Wait-For {
                 $file = Get-Item -LiteralPath $recordPath -ErrorAction SilentlyContinue
-                if ($file -and $file.Length -gt 0 -and (Read-ControlText $stopped) -match 'Copy file|复制文件') { $file }
+                if ($file -and $file.Length -gt 0 -and (Read-ControlText $closeRecording) -match '^Close$|^关闭$') { $file }
             } 'saved recording'
             Assert-SettingsChild
             [pscustomobject]@{ Mode = $mode; CorePid = $core.Id; SettingsPid = $settingsPid; Mp4Bytes = $mp4.Length } |
                 Export-Csv -LiteralPath (Join-Path $output 'record.csv') -NoTypeInformation -Append
             Post $record 0x0111 3
+            [void](Wait-For { !(Find-CoreWindow 'NskryRecordControlV1') } 'recording window closure')
         }
         if ($hasTranslation) {
             $target.Activate()
@@ -339,10 +347,16 @@ foreach ($run in $schedule) {
             [void](Select-Region '^%+{F8}' 'Translation')
             $clock.Restart()
             $translation = Wait-For { Find-CoreWindow 'NskryTranslateV1' } 'translation window in Core'
-            $translated = Wait-For {
-                $value = Read-ControlText ([SettingsResourceProbe]::GetDlgItem($translation, 11))
-                if ($value -match '[\u3400-\u9fff]') { $value }
-            } 'offline Chinese translation'
+            try {
+                $translated = Wait-For {
+                    $value = Read-ControlText ([SettingsResourceProbe]::GetDlgItem($translation, 11))
+                    if ($value -match '[\u3400-\u9fff]') { $value }
+                } 'offline Chinese translation' 20000
+            } catch {
+                $translationStatus = Read-ControlText ([SettingsResourceProbe]::GetDlgItem($translation, 14))
+                $sourcePreview = Read-ControlText ([SettingsResourceProbe]::GetDlgItem($translation, 10))
+                throw "Offline translation did not complete. Status: $translationStatus; Source: $sourcePreview"
+            }
             Write-Timing 'Offline translation result' $clock
             $source = Read-ControlText ([SettingsResourceProbe]::GetDlgItem($translation, 10))
             if ($source -notmatch 'TEST\s*42') { throw "Unexpected translation source: $source" }
