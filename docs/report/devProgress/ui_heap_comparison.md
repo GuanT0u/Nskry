@@ -14,3 +14,26 @@ Release x64，设置代码基线 `2e98e1c`。从实际可执行文件提取 mani
 60 次均正常退出。Segment 的就绪时私有提交在两批均高于默认组，切页结果见 [导航基线](ui_navigation_stress.md)。当前证据不足以启用 Segment Heap，继续默认堆。冷启动、稳定会话、快捷键编辑和长会话还需同口径复测。
 
 原始 CSV 在 `build/ui-architecture/phase2-startup-2e98e1c`。使用 `NskryInputSettingsTests.exe --measure-companion <Settings.exe> <隔离配置目录> 15`，按上表顺序替换 Settings.exe。
+
+## 同一构建的对照方法
+
+独立构建的混合长会话各采集 360 个时点，均完成 15 轮操作并正常退出。下表为 Settings 等负载窗口中位数的晚段减早段，结果用于观察。
+
+| 堆声明 | 私有提交变化 | 私有工作集变化 | 句柄变化 | 关闭耗时 |
+|---|---:|---:|---:|---:|
+| 默认 | +8.77 MiB | −5.75 MiB | +35 | 235.55 ms |
+| Segment | +1.26 MiB | −6.61 MiB | +8 | 288.64 ms |
+
+默认与 Segment 轮次分别有 7 和 34 个未聚焦静置采样点。除二进制差异外，两轮桌面状态也不同。原始记录位于 `build/ui-architecture/phase2-session-{default,segment}-30m-2e98e1c`。
+
+复核首轮产物时发现，独立构建的两组程序在 `.text` 和 `.rdata` 等区段也有差异。首轮结果保留供观察，无法单独归因于堆配置。后续对照复制默认堆的完整运行目录，通过 Windows SDK 的 `mt.exe` 只修改 Settings 可执行文件嵌入的 manifest：
+
+```powershell
+$root = 'build/ui-architecture'
+$source = "$root/settings-fixture-release-2e98e1c/bin"
+$segment = "$root/settings-segment-replay"
+# 在 PowerShell 7 中运行，$mt 指向 Windows SDK 的 mt.exe。
+& tools/build_settings_heap_fixture.ps1 -SourceDirectory $source -OutputDirectory $segment -ManifestTool $mt
+```
+
+脚本回读嵌入的 `heapType` 并逐段核对 PE 哈希，实际比较产物仅 `.rsrc` 改变。两组 `.text` 的 SHA-256 均为 `070d1f15b5fca1317139c237a812a18dba7610367980214a3d172fc0a8800ba6`。`heap-fixture.json` 保留完整哈希。运行时堆类型还需通过堆诊断确认。启动轮次仍采用每批 15 次的默认／Segment／Segment／默认顺序，两组的混合长会话各运行 30 分钟。

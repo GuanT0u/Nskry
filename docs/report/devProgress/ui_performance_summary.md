@@ -6,7 +6,7 @@
 
 后续研发保持默认堆和独立设置进程。Segment 首轮启动内存偏高，长会话和运行时堆验证仍缺。空白框架稳定私有提交 71.28 MiB，完整首屏为 82.31 MiB。项目的 70 MiB／30 MiB 建议值尚未达到，框架样本仍有窗口几何和首帧采样限制。 [框架基线](ui_performance_baseline.md) · [堆对照](ui_heap_comparison.md)
 
-现有回归为 **46/48**。仅重跑失败项仍失败。长截图虚拟光标测试无法完成滚轮注入和首次拼接，录屏固定区域样本没有识别到预期的绿色和红色像素，跟随窗口子场景通过。随后核对时前台为 LockApp。需要在已解锁的可见桌面复测才能区分环境与产品行为。原始日志为 `build/ui-architecture/phase9-existing-regression.log` 和 `phase9-regression-retry.log`。开着 Settings 同时执行真实捕获和插件功能的回归仍待补。
+最初回归为 **46/48**。仅重跑失败项仍失败。长截图虚拟光标测试无法完成滚轮注入和首次拼接，录屏固定区域样本没有识别到预期的绿色和红色像素，跟随窗口子场景通过。随后核对时前台为 LockApp。原始日志为 `build/ui-architecture/phase9-existing-regression.log` 和 `phase9-regression-retry.log`。
 
 后续确认桌面已解锁后，这两个测试均通过，耗时分别为 2.50 秒和 6.18 秒。保留完整运行的 46/48，以及解锁后单次复测的 2/2。原始日志为 `build/ui-architecture/phase9-regression-unlocked.log`。
 

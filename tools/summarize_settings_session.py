@@ -26,6 +26,39 @@ def stats(values):
     }
 
 
+def region_summary(root):
+    """PSS region types show where changes landed, without identifying allocation stacks."""
+    counts = {}
+    private = {}
+    for path in root.glob("settings-va-*.csv"):
+        second = int(path.stem.rsplit("-", 1)[-1])
+        types = Counter()
+        allocations = Counter()
+        for row in read(path):
+            if int(row["State"]) != 0x1000:  # MEM_COMMIT
+                continue
+            size = int(row["Bytes"])
+            kind = {0x20000: "private", 0x40000: "mapped", 0x1000000: "image"}.get(int(row["Type"]), "other")
+            types[kind] += size
+            if kind == "private":
+                allocations[row["AllocationBase"]] += size
+        counts[second] = dict(types)
+        private[second] = allocations
+    if not counts:
+        return {}
+    checkpoints = sorted(counts)
+    deltas = {}
+    for before, after in zip(checkpoints, checkpoints[1:]):
+        old, new = private[before], private[after]
+        common = old.keys() & new.keys()
+        deltas[f"{before}_to_{after}"] = {
+            "same_base_delta": sum(new[base] - old[base] for base in common),
+            "new_base_bytes": sum(new[base] for base in new.keys() - old.keys()),
+            "disappeared_base_bytes": sum(old[base] for base in old.keys() - new.keys()),
+        }
+    return {"committed_region_bytes": counts, "private_address_deltas": deltas}
+
+
 def summarize(root):
     metadata = json.loads((root / "metadata.json").read_text(encoding="utf-8-sig"))
     rounds = read(root / "rounds.csv")
@@ -132,6 +165,7 @@ def summarize(root):
         "gpu_role_statistics": {"/".join(key): stats(values) for key, values in gpu_by_role.items()},
         "action_cpu_ms": {"/".join(key): stats(values) for key, values in action_cpu.items()},
         "matched_window_trend": trend,
+        "address_space": region_summary(root),
     }
 
 

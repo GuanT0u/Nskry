@@ -11,6 +11,7 @@ param(
     [ValidateSet(1, 5, 30)][int]$CloseSampleSeconds = 30,
     [string]$HandleInventoryExecutable,
     [switch]$NavigationHandleInventory,
+    [switch]$LongSessionRegionInventory,
     [ValidateRange(0, 3600)][int]$LongSessionSeconds = 0,
     [ValidateSet('Mixed', 'Idle', 'Navigation', 'Save')][string]$LongSessionWorkload = 'Mixed',
     [switch]$GpuCounters,
@@ -26,6 +27,9 @@ $companion = Join-Path (Split-Path $exe -Parent) 'settings-poc/Nskry.Settings.ex
 $inventory = if ($HandleInventoryExecutable) { (Resolve-Path -LiteralPath $HandleInventoryExecutable).Path }
 if ($NavigationHandleInventory -and (!$inventory -or !$FourPageLoops)) {
     throw 'Navigation snapshots require an inventory executable and at least one four-page loop.'
+}
+if ($LongSessionRegionInventory -and (!$inventory -or $LongSessionSeconds -lt 720)) {
+    throw 'Long-session region snapshots require the inventory executable and a session of at least 720 seconds.'
 }
 if ($LongSessionSeconds -and ($BatchOrder -ne 'WinUI' -or $FourPageLoops -or $FirstBatch -ne 1)) {
     throw 'Long sessions require -BatchOrder WinUI -FourPageLoops 0.'
@@ -69,6 +73,7 @@ $os = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
     OpenVia = if ($FixtureOpenCommand) { 'core.settings command in disposable fixture' } else { 'tray' }
     HandleInventory = if ($inventory) { Get-FileHash -LiteralPath $inventory }
     NavigationHandleInventory = [bool]$NavigationHandleInventory
+    LongSessionRegionInventory = [bool]$LongSessionRegionInventory
     BatchOrder = $BatchOrder
     FirstBatch = $FirstBatch
     Plugins = @($packages)
@@ -482,6 +487,11 @@ function Measure-LongSession($View, $Collector, $Context, [string]$ProfilePath) 
             }
         }
         Write-Rows (Format-Samples $samples $Context $stage $targetMs $clock.ElapsedMilliseconds) 'long-session.csv'
+        if ($LongSessionRegionInventory -and $second -in 0, 240, 480, ($LongSessionSeconds - 120)) {
+            $path = Join-Path $output "settings-va-$second.csv"
+            & $inventory $View.SettingsPid --regions > $path
+            if ($LASTEXITCODE -ne 0) { throw "Settings address-space snapshot failed: $path" }
+        }
         if ($GpuCounters) { Save-GpuCounters $samples $stage $targetMs }
         if ($second -and $second % 300 -eq 0) { Write-ProgressLine "long session $second / $LongSessionSeconds seconds" }
     }

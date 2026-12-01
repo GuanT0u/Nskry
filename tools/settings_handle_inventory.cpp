@@ -1,4 +1,4 @@
-// Read-only Core handle snapshot for diagnosing differences in resource measurements.
+// Read-only process handle or virtual-address-space snapshot.
 #include <windows.h>
 #include <processsnapshot.h>
 #include <cstdio>
@@ -39,8 +39,9 @@ void Cell(const wchar_t* value, USHORT bytes) {
 }
 
 int wmain(int argc, wchar_t** argv) {
+    const bool regions = argc == 3 && std::wstring_view(argv[2]) == L"--regions";
     wchar_t* end{};
-    const DWORD pid = argc == 2 ? std::wcstoul(argv[1], &end, 10) : 0;
+    const DWORD pid = argc == 2 || regions ? std::wcstoul(argv[1], &end, 10) : 0;
     if (!pid || !end || *end) return 2;
     const Process process{OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ | PROCESS_DUP_HANDLE, FALSE, pid)};
     if (!process.handle) {
@@ -48,6 +49,21 @@ int wmain(int argc, wchar_t** argv) {
         return 1;
     }
     Snapshot snapshot;
+    if (regions) {
+        if (!Check(PssCaptureSnapshot(process.handle, PSS_CAPTURE_VA_SPACE, 0, &snapshot.handle),
+                   L"PssCaptureSnapshot VA space")) return 1;
+        Marker marker;
+        if (!Check(PssWalkMarkerCreate(nullptr, &marker.handle), L"PssWalkMarkerCreate")) return 1;
+        std::wprintf(L"Base,AllocationBase,Bytes,State,Type,Protect\n");
+        PSS_VA_SPACE_ENTRY entry{};
+        for (;;) {
+            const DWORD result = PssWalkSnapshot(snapshot.handle, PSS_WALK_VA_SPACE, marker.handle, &entry, sizeof(entry));
+            if (result == ERROR_NO_MORE_ITEMS) return 0;
+            if (!Check(result, L"PssWalkSnapshot VA space")) return 1;
+            std::wprintf(L"%p,%p,%llu,%lu,%lu,%lu\n", entry.BaseAddress, entry.AllocationBase,
+                         static_cast<unsigned long long>(entry.RegionSize), entry.State, entry.Type, entry.Protect);
+        }
+    }
     const auto flags = PSS_CAPTURE_HANDLES | PSS_CAPTURE_HANDLE_NAME_INFORMATION | PSS_CAPTURE_HANDLE_BASIC_INFORMATION;
     if (!Check(PssCaptureSnapshot(process.handle, flags, 0, &snapshot.handle), L"PssCaptureSnapshot")) return 1;
     Marker marker;

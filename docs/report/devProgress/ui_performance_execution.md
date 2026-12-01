@@ -72,6 +72,22 @@ foreach ($workload in 'Idle', 'Navigation', 'Save') {
 
 `Idle` 停留在常规页，`Navigation` 切四页并滚动，`Save` 停在快捷键页并周期切换、写回撤销键。每个周期 120 秒，内存对照使用第 4–8 分钟和第 8–12 分钟中位数。该实验能检验几种负载各自是否复现增长，无法提供内存分配调用栈。
 
+地址空间归因单独运行。用 Visual Studio x64 命令环境构建只读快照工具，然后运行 12 分钟的 `Save` 组并采集 PSS 区域：
+
+```powershell
+cl.exe /nologo /std:c++20 /EHsc /W4 /Fo:build/settings_region_inventory.obj `
+    /Fe:build/settings_region_inventory.exe tools/settings_handle_inventory.cpp
+$run = "$d/save-address-space-replay"
+& tools/measure_settings_resources.ps1 @common -RoundsPerBatch 1 -BaselineSeconds 0 `
+    -CloseSampleSeconds 5 -LongSessionSeconds 720 -LongSessionWorkload Save `
+    -HandleInventoryExecutable build/settings_region_inventory.exe -LongSessionRegionInventory -OutputDirectory $run
+python tools/summarize_settings_session.py $run
+```
+
+记录第 0、240、480、600 秒的已提交区域。比较时分开列出私有、映射、映像，私有区域按分配基址比较。基址可被重用，PSS 数字用于定位地址空间变化，不能当作存活对象数量或分配栈。
+
+堆长会话 A/B 使用对应的默认堆与 Segment Heap 产物目录，先核对两份 `Nskry.exe` 的 SHA-256 相同，并从实际 Settings.exe 提取 PE manifest。沿用 `$common`，更换 `Executable` 和输出目录，各跑 `-LongSessionSeconds 1800 -LongSessionWorkload Mixed -GpuCounters`。本轮顺序为 Segment、默认堆。两轮分别保留前台状态、计数缺失和采样时间误差，防止把桌面状态差异归给分配器。
+
 同桌面并行回归先在解锁桌面运行下列测试，然后在第二个 PowerShell 会话启动 90 秒的 `Idle` 组。待该组写出首条 Settings 进程采样，在原会话重跑同一组测试。记录 CTest 起止 UTC 时间并比对 Settings 进程采样。
 
 ```powershell
