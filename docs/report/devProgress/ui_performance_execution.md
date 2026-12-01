@@ -86,7 +86,18 @@ python tools/summarize_settings_session.py $run
 
 记录第 0、240、480、600 秒的已提交区域。比较时分开列出私有、映射、映像，私有区域按分配基址比较。基址可被重用，PSS 数字用于定位地址空间变化，不能当作存活对象数量或分配栈。
 
-堆长会话 A/B 使用对应的默认堆与 Segment Heap 产物目录，先核对两份 `Nskry.exe` 的 SHA-256 相同，并从实际 Settings.exe 提取 PE manifest。沿用 `$common`，更换 `Executable` 和输出目录，各跑 `-LongSessionSeconds 1800 -LongSessionWorkload Mixed -GpuCounters`。本轮顺序为 Segment、默认堆。两轮分别保留前台状态、计数缺失和采样时间误差，防止把桌面状态差异归给分配器。
+堆长会话 A/B 使用同一运行目录的默认堆和只修改嵌入 manifest 的 Segment Heap 副本。按 [堆对照](ui_heap_comparison.md) 生成副本并核对 SHA-256。每组传入对应 `Nskry.exe` 和独立输出目录，重复运行 `-LongSessionSeconds 1800 -LongSessionWorkload Mixed -GpuCounters`。两轮分别保留前台状态、计数缺失和采样时间误差。独立构建的旧批次另外保留，它按 Segment、默认堆顺序运行，且代码区哈希不同。
+
+```powershell
+foreach ($variant in 'default', 'segment') {
+    $heapCore = if ($variant -eq 'default') { $common.Executable } else { "$segment/Nskry.exe" }
+    $run = "$d/session-$variant-heap-replay"
+    & tools/measure_settings_resources.ps1 @common -Executable $heapCore `
+        -RoundsPerBatch 1 -BaselineSeconds 15 -LongSessionSeconds 1800 `
+        -LongSessionWorkload Mixed -GpuCounters -OutputDirectory $run
+    python tools/summarize_settings_session.py $run
+}
+```
 
 同桌面并行回归先在解锁桌面运行下列测试，然后在第二个 PowerShell 会话启动 90 秒的 `Idle` 组。待该组写出首条 Settings 进程采样，在原会话重跑同一组测试。记录 CTest 起止 UTC 时间并比对 Settings 进程采样。
 
