@@ -201,7 +201,7 @@ foreach ($run in $schedule) {
         $installed = New-Item -ItemType Directory -Path (Join-Path $profile "Nskry/plugins/$($package.Id)") -Force
         Get-ChildItem -LiteralPath $package.Source -Force | Copy-Item -Destination $installed.FullName -Recurse
     }
-    if ($hasTranslation) {
+    if ($hasTranslation -and !$registeredPacks) {
         $languageDirectory = Join-Path $profile 'Nskry/plugins/nskry-translate/languages'
         [void](New-Item -ItemType Directory -Path $languageDirectory -Force)
         Get-ChildItem -LiteralPath $packs | Copy-Item -Destination $languageDirectory -Recurse -Force
