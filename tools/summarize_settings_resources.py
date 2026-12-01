@@ -152,6 +152,19 @@ def summarize(directory):
                 "late_minus_early_warm": shift, "noise_span": noise,
                 "growth_signal": shift is not None and slope > 0 and shift > noise,
             }
+        if len(batch_rounds) >= 100:
+            reference = sorted(batch_rounds, key=lambda row: row["round"])[10:20]
+            repeated = sorted(batch_rounds, key=lambda row: row["round"])[20:]
+            batch_data["warm_reference"] = {}
+            for key in METRICS:
+                band = describe([row["stages"]["pre_open"]["Core"][key] for row in reference])
+                post = [row["stages"]["post_30s"]["Core"][key] for row in repeated]
+                batch_data["warm_reference"][key] = {
+                    "pre_open_rounds_11_to_20": band,
+                    "post_30s_rounds_21_onward": describe(post),
+                    "inside_warm_band": sum(band["min"] <= value <= band["max"] for value in post),
+                    "last_10_median_minus_warm_median": median(post[-10:]) - band["median"],
+                }
         batches[batch] = batch_data
 
     modes = {}
