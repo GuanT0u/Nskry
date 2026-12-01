@@ -1,0 +1,91 @@
+"""Summarize timed Settings sessions and their per-process CPU/GPU samples."""
+
+import argparse
+import csv
+import json
+from collections import Counter, defaultdict
+from pathlib import Path
+from statistics import median, quantiles
+
+
+def read(path):
+    with path.open(encoding="utf-8-sig", newline="") as stream:
+        return list(csv.DictReader(stream))
+
+
+def stats(values):
+    return {
+        "n": len(values), "median": median(values), "max": max(values),
+        "p95": quantiles(values, n=20, method="inclusive")[-1] if len(values) > 1 else values[0],
+    }
+
+
+def summarize(root):
+    metadata = json.loads((root / "metadata.json").read_text(encoding="utf-8-sig"))
+    rounds = read(root / "rounds.csv")
+    rows = read(root / "long-session.csv")
+    expected = set(range(0, metadata["LongSessionSeconds"] * 1000, 5000))
+    grouped = defaultdict(lambda: defaultdict(list))
+    previous = {}
+    observed = defaultdict(set)
+    identities = defaultdict(set)
+    delays = []
+    for row in rows:
+        if row["State"] != "alive":
+            continue
+        role = row["Role"]
+        key = (row["PID"], row["Created"])
+        identities[role].add(key)
+        observed[role].add(int(row["TargetMs"]))
+        stage = row["Stage"]
+        elapsed = float(row["ActualMs"])
+        if role == "Settings":
+            delays.append(elapsed - int(row["TargetMs"]))
+        cpu = int(row["CpuTime100ns"])
+        group = grouped[(role, stage)]
+        for metric in ("PrivateCommit", "PrivateWS", "WorkingSet", "Threads", "Handles", "Gdi", "User"):
+            group[metric].append(int(row[metric]))
+        # A single-stage interval avoids assigning a navigation or activation
+        # spike to whatever state happens to follow it.
+        if key in previous:
+            last_stage, last_ms, last_cpu = previous[key]
+            if last_stage == stage and elapsed > last_ms and cpu >= last_cpu:
+                group["CPUPercentOfOneLogicalProcessor"].append((cpu - last_cpu) / (100 * (elapsed - last_ms)))
+        previous[key] = (stage, elapsed, cpu)
+    for role in ("Core", "Settings"):
+        if observed[role] != expected or len(identities[role]) != 1:
+            raise ValueError(f"Incomplete {role} observations or process replacement.")
+    if len(rounds) != 1 or rounds[0]["Outcome"] != "normal_exit":
+        raise ValueError("Session did not complete with normal process exit.")
+
+    gpu = defaultdict(list)
+    states = Counter()
+    if (root / "gpu.csv").exists():
+        for counter in read(root / "gpu.csv"):
+            states[counter["State"]] += 1
+            if counter["State"] == "observed":
+                key = counter["Stage"], counter["Instance"], counter["Counter"].rsplit("\\", 1)[-1]
+                gpu[key].append(float(counter["Value"]))
+    action_cpu = defaultdict(list)
+    if (root / "long-actions-cpu.csv").exists():
+        for row in read(root / "long-actions-cpu.csv"):
+            key = row["Role"], row["Stage"]
+            action_cpu[key].append(int(row["CpuTime100ns"]) / 10000)
+    return {
+        "exit": rounds[0],
+        "sampling_delay_ms": stats(delays),
+        "samples_more_than_one_interval_late": sum(delay >= 5000 for delay in delays),
+        "stats": {"/".join(key): {metric: stats(values) for metric, values in group.items()}
+                  for key, group in grouped.items()},
+        "gpu_state_counts": states,
+        "gpu": {"/".join(key): stats(values) for key, values in gpu.items()},
+        "action_cpu_ms": {"/".join(key): stats(values) for key, values in action_cpu.items()},
+    }
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("run_directory", type=Path)
+    directory = parser.parse_args().run_directory
+    result = summarize(directory)
+    (directory / "session-summary.json").write_text(json.dumps(result, indent=2), encoding="utf-8")

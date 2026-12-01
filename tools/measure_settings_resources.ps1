@@ -11,6 +11,8 @@ param(
     [ValidateSet(1, 5, 30)][int]$CloseSampleSeconds = 30,
     [string]$HandleInventoryExecutable,
     [switch]$NavigationHandleInventory,
+    [ValidateRange(0, 3600)][int]$LongSessionSeconds = 0,
+    [switch]$GpuCounters,
     [switch]$FixtureOpenCommand,
     [ValidateSet('Win32', 'WinUI', 'Win32-WinUI-Win32-WinUI')][string]$BatchOrder = 'Win32-WinUI-Win32-WinUI',
     [ValidateRange(1, 4)][int]$FirstBatch = 1
@@ -24,6 +26,10 @@ $inventory = if ($HandleInventoryExecutable) { (Resolve-Path -LiteralPath $Handl
 if ($NavigationHandleInventory -and (!$inventory -or !$FourPageLoops)) {
     throw 'Navigation snapshots require an inventory executable and at least one four-page loop.'
 }
+if ($LongSessionSeconds -and ($BatchOrder -ne 'WinUI' -or $FourPageLoops -or $FirstBatch -ne 1)) {
+    throw 'Long sessions require -BatchOrder WinUI -FourPageLoops 0.'
+}
+if ($GpuCounters -and !$LongSessionSeconds) { throw 'GPU counter sampling requires a long session.' }
 $output = [IO.Path]::GetFullPath($OutputDirectory)
 if (Test-Path -LiteralPath $output) { throw "Use a new output directory: $output" }
 $sessionId = [Diagnostics.Process]::GetCurrentProcess().SessionId
@@ -55,6 +61,8 @@ $os = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
     RoundsPerBatch = $RoundsPerBatch
     BaselineSeconds = $BaselineSeconds
     FourPageLoops = $FourPageLoops
+    LongSessionSeconds = $LongSessionSeconds
+    GpuCounters = [bool]$GpuCounters
     CloseSampleSeconds = $CloseSampleSeconds
     OpenVia = if ($FixtureOpenCommand) { 'core.settings command in disposable fixture' } else { 'tray' }
     HandleInventory = if ($inventory) { Get-FileHash -LiteralPath $inventory }
@@ -366,11 +374,118 @@ function Close-Settings($View, $Collector, $Context) {
     } finally { if ($watch) { $watch.Dispose() } }
 }
 
+function Save-GpuCounters($Samples, [string]$Stage, [int]$TargetMs) {
+    $paths = '\GPU Engine(*)\Utilization Percentage',
+        '\GPU Process Memory(*)\Dedicated Usage', '\GPU Process Memory(*)\Shared Usage'
+    try {
+        $reading = Get-Counter -Counter $paths -ErrorAction Stop
+    } catch {
+        Write-Rows ([pscustomobject]@{ TargetMs = $TargetMs; Stage = $Stage; Pid = ''; Counter = '';
+            Instance = ''; Value = ''; State = 'unavailable'; Detail = $_.Exception.Message }) 'gpu.csv'
+        return
+    }
+    foreach ($process in $Samples) {
+        $instances = @($reading.CounterSamples | Where-Object { $_.InstanceName -like "pid_$($process.Pid)_*" })
+        if (!$instances) {
+            Write-Rows ([pscustomobject]@{ TargetMs = $TargetMs; Stage = $Stage; Pid = $process.Pid;
+                Counter = ''; Instance = ''; Value = ''; State = 'no_instance'; Detail = '' }) 'gpu.csv'
+            continue
+        }
+        foreach ($counter in $instances) {
+            Write-Rows ([pscustomobject]@{ TargetMs = $TargetMs; Stage = $Stage; Pid = $process.Pid;
+                Counter = $counter.Path; Instance = $counter.InstanceName; Value = $counter.CookedValue;
+                State = if ($counter.Status -in 0, 1) { 'observed' } else { 'invalid' }; Detail = $counter.Status }) 'gpu.csv'
+        }
+    }
+}
+
+function Measure-LongSession($View, $Collector, $Context, [string]$ProfilePath) {
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    $configPath = Join-Path $ProfilePath 'Nskry/config/settings.json'
+    for ($second = 0; $second -lt $LongSessionSeconds; $second += 5) {
+        $targetMs = $second * 1000
+        Wait-Until $clock $targetMs
+        if (![SettingsResourceProbe]::IsWindow($View.Window)) { throw 'The long-session Settings window exited early.' }
+        $phase = $second % 120
+        $actionStart = if ($phase -in 30, 40, 45, 55, 65, 75, 95) { $collector.Collect() }
+        $actionClock = if ($actionStart) { [Diagnostics.Stopwatch]::StartNew() }
+        switch ($phase) {
+            30 {
+                [void](Select-SettingsPage $View 'WinUI' 'Appearance')
+                $stage = 'appearance'
+            }
+            40 {
+                [void](Select-SettingsPage $View 'WinUI' 'Hotkeys')
+                [void](Scroll-Hotkeys $View 'WinUI')
+                $stage = 'hotkeys_scroll'
+            }
+            45 {
+                $editor = Wait-For { By-Id $View.Root 'core.undo' } 'hotkey editor'
+                $value = $editor.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern)
+                $shortcut = if ($value.Current.Value -eq 'Ctrl+Shift+Z') { 'Ctrl+Z' } else { 'Ctrl+Shift+Z' }
+                $value.SetValue($shortcut)
+                $apply = Wait-For { By-Id $View.Root 'ApplySettings' } 'Apply action'
+                $apply.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+                [void](Wait-For {
+                    $saved = Get-Content -Raw -LiteralPath $configPath | ConvertFrom-Json
+                    [string]$saved.hotkeys.'core.undo' -eq $shortcut
+                } 'persisted test hotkey')
+                $stage = 'hotkeys_saved'
+            }
+            55 {
+                [void](Select-SettingsPage $View 'WinUI' 'Plugins')
+                $stage = 'plugin_details'
+            }
+            65 {
+                [void](Select-SettingsPage $View 'WinUI' 'General')
+                $stage = 'general'
+            }
+            75 {
+                [void][SettingsResourceProbe]::ShowWindowAsync($View.Window, 6)
+                [void](Wait-For { [SettingsResourceProbe]::IsIconic($View.Window) } 'window minimized')
+                $stage = 'minimized'
+            }
+            95 {
+                [void][SettingsResourceProbe]::ShowWindowAsync($View.Window, 9)
+                [void](Wait-For { ![SettingsResourceProbe]::IsIconic($View.Window) } 'window restored')
+                $stage = 'restored'
+            }
+            default {
+                $stage = if ([SettingsResourceProbe]::IsIconic($View.Window)) { 'minimized' }
+                    elseif ([SettingsResourceProbe]::GetForegroundWindow() -eq $View.Window) { 'idle_focused' }
+                    else { 'idle_unfocused' }
+            }
+        }
+        $samples = $Collector.Collect()
+        if ($actionClock) {
+            $elapsed = $actionClock.Elapsed.TotalMilliseconds
+            foreach ($process in $samples) {
+                $before = $actionStart | Where-Object { $_.Pid -eq $process.Pid -and
+                    $_.CreationFileTime -eq $process.CreationFileTime } | Select-Object -First 1
+                if ($before -and $before.State -eq 'alive' -and $process.State -eq 'alive') {
+                    Write-Rows ([pscustomobject]@{ TargetMs = $targetMs; Stage = $stage; PID = $process.Pid
+                        Role = if ($process.Pid -eq $Context.Core) { 'Core' }
+                            elseif ($process.Pid -eq $View.SettingsPid) { 'Settings' } else { 'Descendant' }
+                        ElapsedMs = $elapsed; CpuTime100ns = $process.CpuTime100ns - $before.CpuTime100ns }) 'long-actions-cpu.csv'
+                }
+            }
+        }
+        Write-Rows (Format-Samples $samples $Context $stage $targetMs $clock.ElapsedMilliseconds) 'long-session.csv'
+        if ($GpuCounters) { Save-GpuCounters $samples $stage $targetMs }
+        if ($second -and $second % 300 -eq 0) { Write-ProgressLine "long session $second / $LongSessionSeconds seconds" }
+    }
+    Wait-Until $clock ($LongSessionSeconds * 1000)
+    if ([SettingsResourceProbe]::IsIconic($View.Window)) {
+        [void][SettingsResourceProbe]::ShowWindowAsync($View.Window, 9)
+    }
+}
+
 function Measure-Batch([string]$Mode, [int]$Batch, [bool]$NavigationOnly) {
     $core = $null
     $main = [IntPtr]::Zero
     try {
-        $core = Start-Core $Mode (New-Profile $Batch)
+        $profilePath = New-Profile $Batch
+        $core = Start-Core $Mode $profilePath
         $main = Wait-For {
             if ($core.HasExited) { throw "Test Core exited during startup ($($core.ExitCode))." }
             [SettingsResourceProbe]::FindWindow($core.Id, $true, 'NskryMain', $null)
@@ -385,7 +500,7 @@ function Measure-Batch([string]$Mode, [int]$Batch, [bool]$NavigationOnly) {
                 Save-Point $collector $context 'idle_baseline' ($second * 1000) $baseline
             }
         }
-        for ($round = 1; $round -le $(if ($NavigationOnly) { 1 } else { $RoundsPerBatch }); $round++) {
+        for ($round = 1; $round -le $(if ($NavigationOnly -or $LongSessionSeconds) { 1 } else { $RoundsPerBatch }); $round++) {
             $context.Round = $round
             # Three local observations plus the uninterrupted batch baseline.
             $before = [Diagnostics.Stopwatch]::StartNew()
@@ -396,7 +511,9 @@ function Measure-Batch([string]$Mode, [int]$Batch, [bool]$NavigationOnly) {
             $view | Add-Member -NotePropertyName Root -NotePropertyValue ([Windows.Automation.AutomationElement]::FromHandle($view.Window))
             foreach ($ms in 1000, 1500, 2000) { Save-Point $collector $context 'open_steady' $ms $stable }
             Save-HandleInventory $context 'open_steady'
-            if ($NavigationOnly) {
+            if ($LongSessionSeconds) {
+                Measure-LongSession $view $collector $context $profilePath
+            } elseif ($NavigationOnly) {
                 for ($loop = 1; $loop -le $FourPageLoops; $loop++) {
                     foreach ($page in 'Appearance', 'Hotkeys', 'Plugins', 'General') {
                         $elapsed = Select-SettingsPage $view $Mode $page

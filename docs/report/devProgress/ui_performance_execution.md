@@ -29,3 +29,32 @@ $r = 'build/ui-architecture/winui-poc'
 ```
 
 复用资源回收报告的测试 Core 和插件配置，分别在其目录旁放置默认堆和 Segment 的 `settings-poc` 产物。各组以 `-BatchOrder WinUI -RoundsPerBatch 1 -BaselineSeconds 15 -FourPageLoops 250 -FixtureOpenCommand` 运行 `tools/measure_settings_resources.ps1`，指定各自的目标和输出路径。后续采样的 `Threads` 为线程数，`CpuTime100ns` 为进程累计用户态和内核态 CPU 时间，换算为区间使用率时先按实际时间作差。
+
+## 100 次回收与真实节奏长会话
+
+以下命令必须串行执行，一个 Windows 会话内只运行一个 Core。三轮各使用独立配置。第一轮使用同一个 Core 连续开关 100 次，保留关闭后 1、5、30 秒的样本。长会话每 5 秒采样一次，每两分钟按计划进入外观、快捷键和插件页，验证本地撤销快捷键写回，随后最小化、恢复和空闲。样本按窗口实际是否在前台区分空闲状态。GPU 输出保留按 PID 的引擎和显存实例，计数缺失单独记录。
+
+```powershell
+$d = 'build/ui-architecture'
+$common = @{
+    Executable = "$d/settings-fixture-release-2e98e1c/bin/Nskry.exe"
+    BuildCommit = '2e98e1c'
+    PluginDirectories = @(
+        'build/verify-translation/plugins/nskry-scroll/package'
+        'build/verify-translation/plugins/nskry-record/package'
+    )
+    FixtureOpenCommand = $true
+    BatchOrder = 'WinUI'
+    FourPageLoops = 0
+}
+& tools/measure_settings_resources.ps1 @common -RoundsPerBatch 100 -BaselineSeconds 90 -OutputDirectory "$d/core-100-replay"
+python tools/summarize_settings_resources.py "$d/core-100-replay"
+foreach ($seconds in 1800, 3600) {
+    $run = "$d/session-$seconds-replay"
+    & tools/measure_settings_resources.ps1 @common -RoundsPerBatch 1 -BaselineSeconds 15 `
+        -LongSessionSeconds $seconds -GpuCounters -OutputDirectory $run
+    python tools/summarize_settings_session.py $run
+}
+```
+
+长会话以实际关闭结果、进程身份及样本完整性检查验收。CPU 计为一个逻辑处理器的百分比，较迟的样本单独统计。GPU 引擎百分比按实例报告，不累加跨引擎百分比。计数器时点不能代替 ETW 的唤醒、上下文切换和合成轨迹。长会话里只读取插件元数据，实际插件执行与并发由真实场景回归单独验收。
