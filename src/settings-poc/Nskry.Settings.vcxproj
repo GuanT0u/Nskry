@@ -47,8 +47,9 @@
     </Link>
   </ItemDefinitionGroup>
   <ItemGroup>
-    <ClCompile Include="main.cpp" />
-    <ClCompile Include="appearance_forms.cpp" />
+    <ClCompile Include="main.cpp" Condition="'$(SettingsHeap)' != 'FrameworkProbe'" />
+    <ClCompile Include="appearance_forms.cpp" Condition="'$(SettingsHeap)' != 'FrameworkProbe'" />
+    <ClCompile Include="framework_probe.cpp" Condition="'$(SettingsHeap)' == 'FrameworkProbe'" />
     <ClCompile Include="..\core\json.cpp" />
     <ClCompile Include="..\core\settings_client.cpp" />
     <ClCompile Include="..\core\settings_protocol.cpp" />

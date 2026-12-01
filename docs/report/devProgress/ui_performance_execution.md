@@ -1,0 +1,31 @@
+# UI 性能测试执行计划
+
+执行依据为 [下一阶段规范](../../nskry_ui_performance_optimization.md)。产品基线为 `2e98e1c`，`6970d7a` 增加上一阶段测量工具和报告。保留 Core 与 WinUI 3 设置进程边界，插件能力、界面功能和效果参与回归。
+
+| 顺序 | 工作、采集与交付 |
+|---|---|
+| 1 | 使用相同 SDK、Release x64、应用本地部署、DPI 和窗口几何，建立 L0–L4。L0 空白、L1 主题及窗口效果、L2 当前导航容器、L3 简化四页、L4 真正设置。复用进程采样和启动应答，另记录 CPU、线程、首帧及按 PID 归属的 GPU。窗口就绪时间和首帧分别报告。补入 `ui_performance_baseline.md`。 |
+| 2 | 用现有默认堆和 Segment Heap 样板先跑未优化的 L4 导航基线。通过 PE manifest 和独立诊断确认堆行为。随后交替复测启动、快捷键编辑、长会话与关闭，分别汇总中位数、P95、最大值及批次差异。结果写入 `ui_heap_comparison.md`。 |
+| 3 | 复用 `measure_settings_resources.ps1 -FourPageLoops 250`，各会话连续切换 1000 次。与上一轮 30 圈比较，按相同页面求预热后斜率，再运行有节奏的 30/60 分钟会话，加入滚动、快捷键编辑、保存、插件信息、最小化、失焦和静置。记录到 `ui_navigation_stress.md`。 |
+| 4 | 在同一个 Core 内持续至少 100 次开关，保留 1/5/30 秒采样及冷态、首开后、预热后区间。PSS 和分配栈只在独立诊断轮采集，核查第 1/10/100 次和 1000 次切页后的资源。输出 `core_resource_attribution.md`。 |
+| 5–7 | 从切页曲线选复现场景。当前 `SettingsApp::Render` 复用页面主体，但每次重建外层 ScrollViewer 和操作区。快捷键页建立整页控件。这两处先用页级数据、控件数和分配栈验证。Core 侧对照 Session 的 Job、命名管道、重叠 I/O、线程及缓冲区所有权。只有能够指出实际开销来源时才逐项改动。 |
+| 8 | 用独立 Trace 测空闲、失焦、最小化、交互和效果场景的 CPU 时间、唤醒、上下文切换、GPU 引擎和显存。系统权限或工具缺项单列，记录到 `ui_rendering_performance.md`。 |
+| 9 | 使用隔离的默认安装配置、真实热键与真实插件跑截图、OCR、翻译、长截图、录屏及设置并行回归。逐项保留前后样本及功能结果，填写 `ui_optimization_report.md` 和 `ui_performance_summary.md`。 |
+
+先行的 L4 导航采样与框架基准准备可并行，避免在长测期间修改产品源码。所有候选都与同构建条件、同协议的基线比较。Settings 的 70 MiB 私有提交和 30 MiB 私有工作集分别检查，运行中开销和关闭回收分别判断。没有基线或证据不足的项目保持未验收。
+
+## 第一轮复现
+
+使用正常 Windows 桌面和已构建的 x64 生命周期测试宿主。FrameworkProbe 与设置程序使用同一个 MSBuild 项目和 Windows App SDK 依赖，通过隔离目录构建。L0–L3 复用与 L4 相同的 Core 命名管道启动及就绪应答。就绪样本反映窗口激活、握手及 Core 处理时间。
+
+```powershell
+MSBuild src/settings-poc/Nskry.Settings.vcxproj /p:Configuration=Release,Platform=x64,SettingsHeap=FrameworkProbe
+$r = 'build/ui-architecture/winui-poc'
+& tools/measure_settings_framework.ps1 `
+    -TestHost build/verify-translation/NskryInputSettingsTests.exe `
+    -FrameworkProbe "$r/FrameworkProbe/settings-poc/Nskry.Settings.exe" `
+    -Settings "$r/Default-feature-parity/settings-poc/Nskry.Settings.exe" `
+    -OutputDirectory build/ui-architecture/framework-replay
+```
+
+复用资源回收报告的测试 Core 和插件配置，分别在其目录旁放置默认堆和 Segment 的 `settings-poc` 产物。各组以 `-BatchOrder WinUI -RoundsPerBatch 1 -BaselineSeconds 15 -FourPageLoops 250 -FixtureOpenCommand` 运行 `tools/measure_settings_resources.ps1`，指定各自的目标和输出路径。后续采样的 `Threads` 为线程数，`CpuTime100ns` 为进程累计用户态和内核态 CPU 时间，换算为区间使用率时先按实际时间作差。

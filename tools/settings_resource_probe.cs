@@ -111,6 +111,8 @@ public static class SettingsResourceProbe
         public string Utc, Name, State;
         public uint Pid, ParentPid;
         public long CreationFileTime;
+        public long CpuTime100ns;
+        public uint Threads;
         public ulong PrivateWorkingSet, WorkingSet, PrivateCommit;
         public uint Handles, Gdi, User;
     }
@@ -333,7 +335,7 @@ public static class SettingsResourceProbe
     static ProcessSample Read(Entry process)
     {
         var result = new ProcessSample { Utc = DateTime.UtcNow.ToString("o"), Pid = process.Pid,
-            ParentPid = process.ParentPid, Name = process.Name, State = "unavailable" };
+            ParentPid = process.ParentPid, Name = process.Name, State = "unavailable", Threads = process.Threads };
         IntPtr handle = OpenProcess(0x410, false, process.Pid);
         if (handle == IntPtr.Zero) return result;
         try
@@ -341,7 +343,10 @@ public static class SettingsResourceProbe
             var counters = new Memory { Size = (uint)Marshal.SizeOf<Memory>() };
             long creation, exit, kernel, user;
             if (GetProcessTimes(handle, out creation, out exit, out kernel, out user))
+            {
                 result.CreationFileTime = creation;
+                result.CpuTime100ns = kernel + user;
+            }
             if (!K32GetProcessMemoryInfo(handle, ref counters, counters.Size) ||
                 !GetProcessHandleCount(handle, out result.Handles)) return result;
             result.State = "alive";

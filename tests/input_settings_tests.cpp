@@ -42,7 +42,7 @@ int RunSettingsChild(const std::wstring& pipe) {
     ExitProcess(17);
 }
 
-int MeasureCompanion(std::wstring_view application, unsigned count, bool interactive = false) {
+int MeasureCompanion(std::wstring_view application, unsigned count, bool interactive = false, unsigned settleMs = 0) {
     using namespace nskry;
     constexpr UINT RequestMessage = WM_APP + 11, ClosedMessage = WM_APP + 12;
     const HWND owner = CreateWindowExW(0, L"STATIC", L"Settings benchmark", 0, 0, 0, 0, 0,
@@ -85,6 +85,12 @@ int MeasureCompanion(std::wstring_view application, unsigned count, bool interac
         while (!closed && duration(started) < (interactive ? 180000 : 10000)) {
             MSG message{};
             if (!PeekMessageW(&message, owner, RequestMessage, ClosedMessage, PM_REMOVE)) {
+                if (settleMs && ready && !interactive && closing == started && duration(started) >= readiness + settleMs) {
+                    child = memory(process);
+                    coreOpen = memory(GetCurrentProcess());
+                    closing = std::chrono::steady_clock::now();
+                    if (!companion.RequestClose()) return 4;
+                }
                 Sleep(1);
                 continue;
             }
@@ -100,6 +106,7 @@ int MeasureCompanion(std::wstring_view application, unsigned count, bool interac
                             std::cout << "Preview ready. Close its window to finish.\n" << std::flush;
                             continue;
                         }
+                        if (settleMs) continue;
                         // Let the UI thread handle its Ready reply and initial layout.
                         Sleep(100);
                         closing = std::chrono::steady_clock::now();
@@ -306,10 +313,12 @@ int wmain(int argc, wchar_t** argv) {
         if (!SetEnvironmentVariableW(L"LOCALAPPDATA", argv[3])) return 1;
         return MeasureCompanion(std::filesystem::absolute(argv[2]).wstring(), 1, true);
     }
-    if (argc == 5 && std::wstring_view(argv[1]) == L"--measure-companion") {
+    if (argc == 5 && (std::wstring_view(argv[1]) == L"--measure-companion" ||
+                      std::wstring_view(argv[1]) == L"--measure-companion-stable")) {
         const auto count = std::wcstoul(argv[4], nullptr, 10);
         if (!count || count > 100 || !SetEnvironmentVariableW(L"LOCALAPPDATA", argv[3])) return 1;
-        return MeasureCompanion(std::filesystem::absolute(argv[2]).wstring(), count);
+        return MeasureCompanion(std::filesystem::absolute(argv[2]).wstring(), count, false,
+                                std::wstring_view(argv[1]) == L"--measure-companion-stable" ? 2000u : 0u);
     }
     using namespace nskry;
     using namespace input;

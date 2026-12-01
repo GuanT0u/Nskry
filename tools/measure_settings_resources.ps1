@@ -285,6 +285,7 @@ function Format-Samples($Samples, $Context, [string]$Stage, $TargetMs, $ActualMs
             PID = $sample.Pid; ParentPID = $sample.ParentPid; Created = $sample.CreationFileTime; Name = $sample.Name
             State = $sample.State; PrivateWS = $sample.PrivateWorkingSet; WorkingSet = $sample.WorkingSet
             PrivateCommit = $sample.PrivateCommit; Gdi = $sample.Gdi; User = $sample.User; Handles = $sample.Handles
+            Threads = $sample.Threads; CpuTime100ns = $sample.CpuTime100ns
         }
     }
     foreach ($role in 'Settings', 'Descendant') {
@@ -294,6 +295,7 @@ function Format-Samples($Samples, $Context, [string]$Stage, $TargetMs, $ActualMs
             Stage = $Stage; TargetMs = $TargetMs; ActualMs = $ActualMs; Tick = $Tick; Role = $role
             PID = ''; ParentPID = ''; Created = ''; Name = ''; State = 'absent'
             PrivateWS = ''; WorkingSet = ''; PrivateCommit = ''; Gdi = ''; User = ''; Handles = ''
+            Threads = ''; CpuTime100ns = ''
         }
     }
 }
