@@ -21,3 +21,11 @@
 | General | 33.14 | 99.07 | +4.38 | 951 |
 
 Segment 组也复现了跨页的私有提交上升和 Hotkeys 的较高句柄数。原始数据在 `build/ui-architecture/phase23-segment-2e98e1c/four-page.csv`。本次每组一条导航会话，无法据此确定无界增长或决定默认堆。
+
+## 默认堆真实节奏会话
+
+采用前述隔离构建，同一个 Settings 进程每 2 分钟完成外观、快捷键滚动及本地热键修改和写回、插件信息、常规、最小化和恢复。两状态之间保留静置。每 5 秒采样。比较 4–8 分钟与最后两个完整操作周期的中位数。
+
+30 分钟完成 360 个设定采样点及 15 次热键写回，单一 Settings 进程正常退出，耗时 176.94 ms。Settings 私有提交从 100.68 增至 103.68 MiB，Core 私有提交从 3.29 到 3.28 MiB。Settings 句柄中位数从 996 到 994.5，线程从 39 到 38。当前记录支持 30 分钟窗口内的私有提交增长，尚无法确认其来源。样本最大延迟 7.04 秒，短时峰值不能仅用定点样本判断。
+
+原始数据在 `build/ui-architecture/phase3-session-30m-2e98e1c`。复算用 `python tools/summarize_settings_session.py <目录>`。

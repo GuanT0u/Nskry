@@ -60,17 +60,46 @@ def summarize(root):
 
     gpu = defaultdict(list)
     states = Counter()
+    gpu_by_role = defaultdict(list)
+    memory_by_point = defaultdict(float)
+    roles_by_pid = {pid: role for role, entries in identities.items() for pid, _ in entries}
     if (root / "gpu.csv").exists():
         for counter in read(root / "gpu.csv"):
             states[counter["State"]] += 1
             if counter["State"] == "observed":
-                key = counter["Stage"], counter["Instance"], counter["Counter"].rsplit("\\", 1)[-1]
-                gpu[key].append(float(counter["Value"]))
+                metric = counter["Counter"].rsplit("\\", 1)[-1]
+                value = float(counter["Value"])
+                key = counter["Stage"], counter["Instance"], metric
+                gpu[key].append(value)
+                role = roles_by_pid.get(counter["Pid"], "Unknown")
+                if metric in ("dedicated usage", "shared usage"):
+                    memory_by_point[role, counter["Stage"], metric, counter["TargetMs"]] += value
+                else:
+                    # Keep the engine name so unrelated engines are never summed.
+                    engine = counter["Instance"].split("_engtype_", 1)[-1]
+                    gpu_by_role[role, counter["Stage"], engine].append(value)
+    for (role, stage, metric, _), value in memory_by_point.items():
+        gpu_by_role[role, stage, metric].append(value)
     action_cpu = defaultdict(list)
     if (root / "long-actions-cpu.csv").exists():
         for row in read(root / "long-actions-cpu.csv"):
             key = row["Role"], row["Stage"]
             action_cpu[key].append(int(row["CpuTime100ns"]) / 10000)
+    trend = {}
+    duration = metadata["LongSessionSeconds"]
+    if duration >= 1800:
+        for role in ("Core", "Settings"):
+            trend[role] = {}
+            role_rows = [row for row in rows if row["State"] == "alive" and row["Role"] == role]
+            # Compare equivalent points in the recurring two-minute workload.
+            early = [row for row in role_rows if 240000 <= int(row["TargetMs"]) < 480000]
+            late = [row for row in role_rows if
+                    (duration // 120 * 120 - 240) * 1000 <= int(row["TargetMs"]) <
+                    (duration // 120 * 120) * 1000]
+            for metric in ("PrivateCommit", "PrivateWS", "WorkingSet", "Threads", "Handles"):
+                before = median(int(row[metric]) for row in early)
+                after = median(int(row[metric]) for row in late)
+                trend[role][metric] = {"early_median": before, "late_median": after, "delta": after - before}
     return {
         "exit": rounds[0],
         "sampling_delay_ms": stats(delays),
@@ -79,7 +108,9 @@ def summarize(root):
                   for key, group in grouped.items()},
         "gpu_state_counts": states,
         "gpu": {"/".join(key): stats(values) for key, values in gpu.items()},
+        "gpu_role_statistics": {"/".join(key): stats(values) for key, values in gpu_by_role.items()},
         "action_cpu_ms": {"/".join(key): stats(values) for key, values in action_cpu.items()},
+        "matched_window_trend": trend,
     }
 
 
