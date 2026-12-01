@@ -8,6 +8,12 @@ from pathlib import Path
 from statistics import median, quantiles
 
 
+ACTIONS = {
+    30: "appearance", 40: "hotkeys_scroll", 45: "hotkeys_saved", 55: "plugin_details",
+    65: "general", 75: "minimized", 95: "restored",
+}
+
+
 def read(path):
     with path.open(encoding="utf-8-sig", newline="") as stream:
         return list(csv.DictReader(stream))
@@ -30,6 +36,7 @@ def summarize(root):
     observed = defaultdict(set)
     identities = defaultdict(set)
     delays = []
+    verified_actions = Counter()
     for row in rows:
         if row["State"] != "alive":
             continue
@@ -40,7 +47,13 @@ def summarize(root):
         stage = row["Stage"]
         elapsed = float(row["ActualMs"])
         if role == "Settings":
-            delays.append(elapsed - int(row["TargetMs"]))
+            target = int(row["TargetMs"])
+            delays.append(elapsed - target)
+            expected_action = ACTIONS.get(target // 1000 % 120)
+            if expected_action:
+                if stage != expected_action:
+                    raise ValueError(f"Expected {expected_action} at {target} ms, observed {stage}.")
+                verified_actions[stage] += 1
         cpu = int(row["CpuTime100ns"])
         group = grouped[(role, stage)]
         for metric in ("PrivateCommit", "PrivateWS", "WorkingSet", "Threads", "Handles", "Gdi", "User"):
@@ -102,6 +115,7 @@ def summarize(root):
                 trend[role][metric] = {"early_median": before, "late_median": after, "delta": after - before}
     return {
         "exit": rounds[0],
+        "verified_actions": verified_actions,
         "sampling_delay_ms": stats(delays),
         "samples_more_than_one_interval_late": sum(delay >= 5000 for delay in delays),
         "stats": {"/".join(key): {metric: stats(values) for metric, values in group.items()}
