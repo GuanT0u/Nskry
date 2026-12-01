@@ -19,6 +19,20 @@ Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
 public static class CaptureTestWindow {
+    [StructLayout(LayoutKind.Sequential)]
+    public struct MemoryStatus {
+        public uint Length, Load;
+        public ulong TotalPhysical, AvailablePhysical, TotalCommit, AvailableCommit;
+        public ulong TotalVirtual, AvailableVirtual, AvailableExtendedVirtual;
+    }
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool GlobalMemoryStatusEx(ref MemoryStatus status);
+    public static MemoryStatus ReadMemoryStatus() {
+        var status = new MemoryStatus { Length = (uint)Marshal.SizeOf<MemoryStatus>() };
+        if (!GlobalMemoryStatusEx(ref status))
+            throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+        return status;
+    }
     private delegate bool WindowVisitor(IntPtr window, IntPtr ignored);
     [DllImport("user32.dll")]
     private static extern bool EnumChildWindows(IntPtr window, WindowVisitor visitor, IntPtr ignored);
@@ -342,6 +356,13 @@ foreach ($run in $schedule) {
             [void](Wait-For { !(Find-CoreWindow 'NskryRecordControlV1') } 'recording window closure')
         }
         if ($hasTranslation) {
+            $memory = [CaptureTestWindow]::ReadMemoryStatus()
+            [pscustomobject]@{
+                Round = $run.Round
+                Mode = $mode
+                AvailablePhysicalMiB = [math]::Round($memory.AvailablePhysical / 1MB, 2)
+                AvailableCommitMiB = [math]::Round($memory.AvailableCommit / 1MB, 2)
+            } | Export-Csv -LiteralPath (Join-Path $output 'translation-memory.csv') -NoTypeInformation -Append
             $target.Activate()
             $target.Update()
             [void](Select-Region '^%+{F8}' 'Translation')
