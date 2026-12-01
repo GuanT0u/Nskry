@@ -64,6 +64,21 @@ class PolicyTests(unittest.TestCase):
         self.assertEqual(list(worker.sentence_slices("U.S. formats work. A. Smith agrees!")),
                          ["U.S. formats work. ", "A. Smith agrees!"])
 
+    def test_native_allocation_failure_is_distinct_from_invalid_pack(self):
+        native = types.SimpleNamespace(Translator=None)
+        modules = {"ctranslate2": native,
+                   "sentencepiece": types.SimpleNamespace(SentencePieceProcessor=Tokenizer)}
+        with patch.dict(sys.modules, modules), patch.object(Path, "is_file", return_value=True):
+            for message, code in (("mkl_malloc: failed to allocate memory", "memory"),
+                                  ("Invalid model format", "pack_load")):
+                with self.subTest(code=code), patch.object(native, "Translator", side_effect=RuntimeError(message)):
+                    with self.assertRaises(worker.TranslationError) as failure:
+                        worker.translate(Path("unused"), "en-zh", "TEST 42")
+                    self.assertEqual(failure.exception.code, code)
+            with patch.object(native, "Translator", side_effect=MemoryError):
+                with self.assertRaises(MemoryError):
+                    worker.translate(Path("unused"), "en-zh", "TEST 42")
+
     def test_sentence_inference_does_not_merge_repeated_source_events(self):
         modules = {"ctranslate2": types.SimpleNamespace(Translator=Engine),
                    "sentencepiece": types.SimpleNamespace(SentencePieceProcessor=Tokenizer)}

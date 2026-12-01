@@ -157,6 +157,12 @@ def translate(root, direction, text, metrics=None):
         target = sentencepiece.SentencePieceProcessor(model_file=str(pack / "target.spm"))
         engine = ctranslate2.Translator(str(pack / "int8"), device="cpu", compute_type="int8",
                                         inter_threads=1, intra_threads=2)
+    except MemoryError:
+        raise
+    except RuntimeError as error:
+        if str(error) == "mkl_malloc: failed to allocate memory":
+            raise TranslationError("memory") from None
+        raise TranslationError("pack_load") from None
     except Exception:
         raise TranslationError("pack_load") from None
     calls = 0
