@@ -15,3 +15,5 @@
 60 分钟轮没有前台空闲样本。后台空闲和最小化的 CPU 中位数都是 0%，P95 分别为 0.313% 和 0.486%。这两态的 3D 引擎 P95 均为 0%，最大值分别为 0.0146% 和 0%。两态专用及共享 GPU 内存中位数均约为 41.88 MiB 和 4.41 MiB。原始路径为 `build/ui-architecture/phase3-session-60m-2e98e1c`。
 
 独立尝试启动 WPR 的 CPU、GPU 与 DesktopComposition 记录时，Windows 返回 `0xc5585011`，无法启用系统性能分析策略，未生成 ETL。原始错误在 `build/ui-architecture/phase8-render-trace-2e98e1c/start.log`。当前前台状态也由 LockApp 占用。60 分钟数据适用于其实际非前台及最小化状态，前台状态以 30 分钟轮已有样本为准。
+
+随后在正常交互桌面权限下复测。确认 WPR 没有已有会话后，执行 `wpr -start CPU -start GPU -start DesktopComposition -filemode`，仍返回 `0xc5585011`，未生成 ETL。此次令牌缺少系统性能分析权限。错误与启动前状态保存在 `build/ui-architecture/phase8-render-trace-interactive-2e98e1c`。首帧、调度、合成和能耗保留为证据不足。

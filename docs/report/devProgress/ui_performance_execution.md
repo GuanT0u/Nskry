@@ -89,8 +89,8 @@ python tools/summarize_settings_session.py $run
 堆长会话 A/B 使用同一运行目录的默认堆和只修改嵌入 manifest 的 Segment Heap 副本。按 [堆对照](ui_heap_comparison.md) 生成副本并核对 SHA-256。每组传入对应 `Nskry.exe` 和独立输出目录，重复运行 `-LongSessionSeconds 1800 -LongSessionWorkload Mixed -GpuCounters`。两轮分别保留前台状态、计数缺失和采样时间误差。独立构建的旧批次另外保留，它按 Segment、默认堆顺序运行，且代码区哈希不同。
 
 ```powershell
-foreach ($variant in 'default', 'segment') {
-    $heapCore = if ($variant -eq 'default') { $common.Executable } else { "$segment/Nskry.exe" }
+foreach ($variant in 'default', 'segment', 'segment-reverse', 'default-reverse') {
+    $heapCore = if ($variant -like 'default*') { $common.Executable } else { "$segment/Nskry.exe" }
     $run = "$d/session-$variant-heap-replay"
     & tools/measure_settings_resources.ps1 @common -Executable $heapCore `
         -RoundsPerBatch 1 -BaselineSeconds 15 -LongSessionSeconds 1800 `
@@ -98,6 +98,18 @@ foreach ($variant in 'default', 'segment') {
     python tools/summarize_settings_session.py $run
 }
 ```
+
+启动长测前确认日常 Core 已退出，使用普通交互式桌面权限。如果设置窗口回退到 Win32，保留该批日志，单独新建一个输出目录重试。
+
+使用 Windows SDK 的 x64 CDB 另开诊断轮，避免在计时会话中附加调试器。对两个实际 Settings 产物分别运行：
+
+```powershell
+$testHost = 'build/verify-translation/NskryInputSettingsTests.exe'
+& tools/inspect_settings_heap.ps1 -TestHost $testHost -Settings "$segment/settings-poc/Nskry.Settings.exe" `
+    -Debugger $cdb -OutputDirectory "$d/heap-diagnostic-segment-replay"
+```
+
+用 `_PEB.ProcessHeap` 的地址匹配 `!heap` 同一地址的类型。进程可能同时有几种堆，仅看到某个 Segment Heap 实例无法确认默认堆。 [Microsoft 的堆调试命令](https://learn.microsoft.com/en-us/windows-hardware/drivers/debuggercmds/-heap)
 
 同桌面并行回归先在解锁桌面运行下列测试，然后在第二个 PowerShell 会话启动 90 秒的 `Idle` 组。待该组写出首条 Settings 进程采样，在原会话重跑同一组测试。记录 CTest 起止 UTC 时间并比对 Settings 进程采样。
 
@@ -107,4 +119,21 @@ ctest --test-dir build/verify-translation -R $tests --output-on-failure
 # 第二个 PowerShell 会话使用上面的 $common
 & tools/measure_settings_resources.ps1 @common -RoundsPerBatch 1 -BaselineSeconds 0 `
     -CloseSampleSeconds 5 -LongSessionSeconds 90 -LongSessionWorkload Idle -OutputDirectory "$d/concurrent-replay"
+```
+
+生产 Core 的截图验证使用原版可执行文件及旁边的默认堆 Settings 产物，依次从未开设置及设置已打开的同一个截图入口调用。脚本通过隔离热键进入框选，截图目标为固定颜色测试窗口，检查 PNG 的尺寸和像素。Settings 始终作为被测 Core 的子进程核验。该场景需要解锁桌面，运行中会切换窗口焦点。
+
+```powershell
+& tools/test_settings_capture_concurrency.ps1 -Executable "$d/winui-poc/Default-feature-parity/Nskry.exe" `
+    -OutputDirectory "$d/production-capture-replay"
+```
+
+同实例本地 OCR 对照给两组隔离配置安装并启用同一份文字提取和 Provider 包。脚本验证两个工作流后的子进程仍属于本组 Core，并读取实际 OCR 结果窗口。
+
+```powershell
+& tools/test_settings_capture_concurrency.ps1 -Executable "$d/winui-poc/Default-feature-parity/Nskry.exe" `
+    -OutputDirectory "$d/production-ocr-replay" -PluginDirectories @(
+        'build/verify-translation/plugins/nskry-ocr/package'
+        'build/verify-translation/plugins/nskry-ocr-provider/package'
+    )
 ```

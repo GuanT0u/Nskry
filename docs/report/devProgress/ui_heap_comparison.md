@@ -80,3 +80,34 @@ foreach ($fixture in $source, $segment, $segment, $source) {
 两轮均正常退出，关闭后 1／5／30 秒均未发现 Settings 或其他归属子进程。同两个窗口内 Core 私有提交变化分别为 +0.02 和 +0.02 MiB，Core 句柄各自保持 205 和 211。15 次快捷键保存的 Settings CPU 时间中位数／P95／最大值分别为默认 46.88／67.19／78.12 ms、Segment 62.50／78.12／78.12 ms。全程未聚焦静置采样点分别为 7 和 23，两个对照窗口虽逐点匹配，进入窗口前的状态和测试顺序仍有差异。
 
 此轮 Segment manifest 组晚段私有提交低 16.46 MiB，支持继续验证长会话收益。正式堆配置维持默认，当前只有一对同构建长测，缺少交换顺序的重复试验及运行时堆类型确认，启动样本也未观察到私有内存收益。原始目录为 `build/ui-architecture/phase2-session-default-30m-2e98e1c` 和 `build/ui-architecture/phase2-session-segment-manifest-only-30m-2e98e1c`。
+
+### 逆序复测与进程堆验证
+
+复测顺序为 Segment、默认。两组各完成 360 点、15 个混合操作周期，关闭后 1／5／30 秒均无 Settings 或归属子进程。第 4–8 分钟及第 26–30 分钟按原口径统计。
+
+| 指标 | 默认 | Segment |
+|---|---:|---:|
+| Settings 私有提交早段 → 晚段 | 100.97 → 112.95 MiB | 93.98 → 95.88 MiB |
+| Settings 私有提交增量 | +11.98 MiB | +1.89 MiB |
+| Settings 私有工作集早段 → 晚段 | 50.23 → 37.51 MiB | 28.08 → 28.34 MiB |
+| Settings 句柄早段 → 晚段 | 968 → 991 | 991 → 1003 |
+| 关闭到退出 | 370.63 ms | 336.75 ms |
+
+两轮各有 16 个未聚焦静置采样点。仅取操作时点和窗口状态相同的样本，早段 45 对、晚段 32 对，晚段私有提交仍是默认 112.93 MiB、Segment 95.93 MiB，相差约 17.00 MiB。两个 Core 的句柄中位数均保持 205，私有提交变化分别为 +0.03 和 −0.02 MiB。首次尝试回退到 Win32，保留为无效批次；以上数字来自普通交互式桌面权限下成功运行的两轮。原始数据见 `build/ui-architecture/phase2-reverse-{segment,default}-30m-interactive-2e98e1c`。
+
+单独使用微软 x64 CDB 10.0.26100.9457 对同哈希的实际程序执行只读诊断。按 `_PEB.ProcessHeap` 地址匹配 `!heap` 类型，默认组为 **NT Heap**，Segment 声明组为 **Segment Heap**。后者还存在其他 NT Heap 实例。日志及程序哈希见 `build/ui-architecture/phase2-runtime-heap-{default,segment}-2e98e1c`。 [调试器说明](https://learn.microsoft.com/en-us/windows-hardware/drivers/debuggercmds/-heap)
+
+### 稳定首屏
+
+用同一构建按默认、Segment、Segment、默认各跑 10 次，Ready 后等待 2 秒再采样。40 次均正常退出。每格为中位数／P95／最大值。
+
+| 批次 | 就绪（ms） | 关闭（ms） | 私有提交（MiB） | 私有工作集（MiB） |
+|---|---:|---:|---:|---:|
+| 默认 1 | 305.87／349.34／367.50 | 107.15／131.64／139.16 | 81.39／82.49／82.49 | 31.98／32.23／32.23 |
+| Segment 2 | 313.30／340.61／343.43 | 114.84／137.10／137.12 | 81.38／81.92／82.21 | 31.18／31.38／31.41 |
+| Segment 3 | 299.07／392.09／413.21 | 121.06／122.56／122.91 | 81.38／82.06／82.58 | 31.29／31.41／31.43 |
+| 默认 4 | 308.19／329.64／335.14 | 108.65／122.56／122.69 | 81.96／82.78／82.95 | 32.12／32.63／32.75 |
+
+用上文启动命令，把 `--measure-companion` 改为 `--measure-companion-stable`，每批轮数改为 10。原始 CSV 位于 `build/ui-architecture/phase2-stable-heap-abba-2e98e1c`。
+
+**当前维持默认堆。** Segment 在两对 30 分钟混合会话都减少约 16–17 MiB 的晚段私有提交。稳定首屏两种堆的私有提交相近，两组都高于建议值。40 次稳定首屏轮中，Segment 的关闭中位数略高。交互时延和阶段 4 正式采用门槛仍待完整验收。
