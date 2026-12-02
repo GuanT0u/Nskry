@@ -102,18 +102,25 @@ struct SettingsCompanion::Session {
         ULONG peer{};
         if (!::GetNamedPipeClientProcessId(pipe.get(), &peer) || peer != childId) return;
 
-        std::vector<char> buffer(settings_wire::MaxMessageBytes);
+        // Return the fixed receive allocation to Windows when the IPC thread
+        // exits. A heap segment used for this buffer can stay committed in Core.
+        const auto releaseBuffer = [](char* address) { ::VirtualFree(address, 0, MEM_RELEASE); };
+        const std::unique_ptr<char, decltype(releaseBuffer)> buffer(
+            static_cast<char*>(::VirtualAlloc(nullptr, settings_wire::MaxMessageBytes,
+                                             MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE)),
+            releaseBuffer);
+        if (!buffer) return;
         bool greeted = false;
         for (;;) {
             ::ResetEvent(ioReady.get());
             operation = {};
             operation.hEvent = ioReady.get();
             const auto deadline = ready ? INFINITE : StartupTimeout;
-            if (!Complete(operation, ::ReadFile(pipe.get(), buffer.data(), static_cast<DWORD>(buffer.size()), nullptr, &operation),
+            if (!Complete(operation, ::ReadFile(pipe.get(), buffer.get(), settings_wire::MaxMessageBytes, nullptr, &operation),
                           deadline, bytes)) return;
             json::Value message, reply;
             settings_wire::Request request;
-            if (!settings_wire::Decode({buffer.data(), bytes}, message) || !settings_wire::ParseRequest(message, request)) {
+            if (!settings_wire::Decode({buffer.get(), bytes}, message) || !settings_wire::ParseRequest(message, request)) {
                 unsigned id{};
                 message.GetUnsigned(L"requestId", id);
                 reply = settings_wire::Error(id, L"invalidRequest", L"Malformed request or unsupported protocol version.");

@@ -57,3 +57,17 @@
 随后对候选单独重复 CDB 断点轮。首开到关闭后 30 秒均未命中两个创建断点。旁路句柄快照从 182 到 184，只新增一个当前用户的 `Software\Microsoft\Windows NT\CurrentVersion` 注册表键和一个类型不可读的句柄。首开前与关闭后均有 5 个线程，Core 私有提交减少 20 KiB，地址空间快照中已提交的 `MEM_PRIVATE` 合计减少 24 KiB。这一轮采用单次常规页开关，四页切换轮里的周期性提交变化仍缺分配栈。原始快照在 `build/ui-architecture/phase4-binary-acl-breakpoints`。
 
 用 `!htrace -diff` 复测，关闭后仍只有两个新增句柄。CDB 确认它们都由 Core 的同一线程打开，其中一个是上述注册表键，另一个无法复制（错误 50）。该工具在本机没有返回两条记录的栈帧。随后在另一轮直接拦截 `NtOpenKey`，捕获了 `CreateProcessW → BasepQueryAppCompat → CompatCachepUserPermLayerExists → NtOpenKey` 对同一路径的访问。此轮关闭后也为 184 个句柄，私有提交较开窗前低 4 KiB。由此将已命名句柄定位到 Windows 创建子进程时的应用兼容性检查。另一个句柄和四页切换后的提交波动仍待归因。原始记录位于 `phase4-binary-acl-htrace` 与 `phase4-binary-acl-registry-stack`。 [CDB 句柄跟踪命令](https://learn.microsoft.com/en-us/windows-hardware/drivers/debuggercmds/-htrace)
+
+## 两个残留句柄的内核归因
+
+管理员短追踪启用 `OB_HANDLE`、`VIRT_ALLOC` 及创建栈，47.60 秒内事件和缓冲区零丢失。按同一轮 Core PID、PSS 句柄值和 ETW 对象地址匹配创建及关闭事件。关窗后 30 秒的 `0x2d4` 为 `EtwRegistration`，创建栈为 `BasepQueryAppCompat → PerfScenarioStart → EtwEventRegister → NtTraceControl`。另一个 `0x2d8` 为 `CompatCachepUserPermLayerExists` 打开的同一注册表键。两者都在 Core 进程退出时关闭。这个结果确认了两个对象的归属。按冷态句柄逐项相等的判定仍有固定差额，正式架构规格另以 100 轮无累积趋势及稳定 Private Bytes 增幅判定。原始路径为 `build/ui-architecture/phase4-binary-acl-handle-etw`。
+
+## 管道 DACL 修复后的 100 轮
+
+同一个 Core 空闲 10 分钟后执行 100 轮开窗、四页切换和关闭。每轮采集关闭后 1 秒，第 1、10、100 轮另外采集 5 秒和 30 秒。**100/100 正常退出**。关闭耗时中位数 136.77 ms、P95 159.42 ms、最大值 184.65 ms。所有关闭后样本都无 Settings 或关联子进程。
+
+Core 冷态为 169 个句柄，关闭后 1 秒的 100 个样本均为 171 个。初始私有提交中位数 2.44 MiB，关闭后 1 秒最高 3.59 MiB，热态早晚段中位数差 +0.55 MiB，采样器检出短时上移。三个关闭后 30 秒检查点分别为 2.52、2.55、2.59 MiB，最终比冷态中位数高 152 KiB，低于规格的 5 MiB 稳定增量门槛。100 轮关闭仅有三个 30 秒稳态点，其余各轮包含短时堆恢复阶段。两项 Windows 常驻句柄维持固定，因此严格冷态相等仍有差额。原始路径为 `build/ui-architecture/phase4-binary-acl-100`。
+
+## 固定 IPC 接收缓冲区
+
+内核追踪在首次管道读阶段捕获到 Core 工作线程经 CRT 堆提交约 520 KiB 的区域。容量和时点与 512 KiB IPC 接收缓冲区相符。改为会话线程独立申请固定虚拟内存区，并在会话线程返回时以 `MEM_RELEASE` 归还。命名管道消息边界和 512 KiB 上限沿用现有协议。Release Core 和设置输入测试已重新编译，IPC 定向回归通过。

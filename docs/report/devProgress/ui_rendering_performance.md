@@ -88,6 +88,21 @@ $presentMon = "build/ui-architecture/phase8-render-admin-confirmed/PresentMon-2.
 
 按同一个 DWM 线程的帧调度区间重放，首个 Settings 合成归属紧跟帧周期 **12481379** 的结束事件，二者只差 22 μs。该周期的 `SCHEDULE_PRESENT` 区间内只有一条带显示时间的成功 Present，其显示估计为开窗后 **185.53 ms**。这条关联依赖 DWM 线程和调度区间。确认这帧包含可识别的 Settings 像素仍需同轮画面证据。运行 `python -B tools/analyze_settings_first_composition.py build/ui-architecture/phase8-render-admin-short` 可重现。
 
+又用 DXGI Desktop Duplication 做了五次独立开窗。请求与桌面帧使用同一 QPC 时基，先启动抓取，再发开窗请求。确认前台窗口 PID 为本轮 Settings 子进程后，只记录客户区网格哈希、画面是否均一及 `AccumulatedFrames`。首个满足条件的非均一画面为 129.95–154.70 ms，中位数 152.51 ms，五个首个样本的 `AccumulatedFrames` 均为 1。最终稳定签名为 379.83–519.91 ms，中位数 396.42 ms。追踪中其他时点可出现合并桌面更新。数值描述本轮捕获的桌面图像，旧 ETL 的 DWM 候选时点来自另一轮。原始 CSV 位于 `build/ui-architecture/phase8-desktop-duplication-frames`。 [DXGI 桌面帧时戳与合并规则](https://learn.microsoft.com/en-us/windows/win32/api/dxgi1_2/ns-dxgi1_2-dxgi_outdupl_frame_info)
+
+在 x64 MSVC 开发环境从仓库根目录构建并复测。
+
+```powershell
+$d = 'build/ui-architecture'
+cl /nologo /std:c++20 /EHsc /O2 /DUNICODE /D_UNICODE /DNOMINMAX tools/settings_desktop_frames.cpp `
+    "/Fo$d/settings_desktop_frames.obj" "/Fe$d/settings-desktop-frames.exe" `
+    /link d3d11.lib dxgi.lib user32.lib windowsapp.lib
+& tools/measure_settings_desktop_frames.ps1 -Executable "$d/settings-fixture-release-binary-acl/Nskry.exe" `
+    -FrameProbe "$d/settings-desktop-frames.exe" -OutputDirectory "$d/desktop-duplication-replay"
+```
+
+同轮短 WPR 加 `-FrameProbe` 后，Desktop Duplication 与 PresentMon 的 QPC、ETL 相对时间有唯一共同原点。零丢失轮中，前台 Settings 客户区首次非均一为 131.70 ms，最终连续签名始于 418.12 ms。DWM 首次归属在 157.83 ms，其所在帧周期内有两条成功显示的 DWM Present，PresentMon 两条记录也没有可区分的 PresentId。该轮排除了跨轮时钟和运行差异，仍无法由首个 DWM 归属周期唯一确定面板上的 Settings 首帧。系统未发现可用相机，面板光学测量未执行。原始数据在 `build/ui-architecture/phase8-desktop-duplication-etw`。使用带 `--qpc_time --v1_metrics` 的 PresentMon 输出作为 `presents-all-relative.csv` 复算。
+
 ## 等长空闲窗口试跑
 
 同一隔离 Core 的仅 Core 窗口为 45.030 秒，Settings 最小化窗口为 45.014 秒。`CPU.Light` 追踪全长 105.865 秒，运行正常退出，事件与缓冲区均零丢失。解析器要求同一 PID/TID 依次观察到切出时为 Waiting、`ReadyThread/Unwait`、随后上 CPU，并合并同一次等待内的重复就绪通知。跨窗口边界未闭合的序列排除。
@@ -141,3 +156,9 @@ xperf -i "$r/settings.etl" -o "$r/power-events.csv" -a dumper -add_fieldnames `
 | 关窗后 | 2、5 | 无记录 | 1,594,225、1,678,083 |
 
 两个最小化桶的 Settings `GpuEnergy` 均为 0。最小化时 CPU package 均值比前后两段基线的合并均值高 14.2%，开窗前与关窗后的基线均值本身也相差 11.4%。该相对差值包含整台机器在 CPU package 上的活动，仍需多轮交替对照才能估计 Settings 引起的长时增量。原始目录为 `build/ui-architecture/phase8-idle-bracket-180`。运行 `python -B tools/analyze_settings_idle.py build/ui-architecture/phase8-idle-bracket-180 --energy-only` 可导出窗口内的 E3 记录。
+
+## 反序 180 秒对照
+
+使用同一修复版 Core、Settings 二进制和插件目录，追加 `-IdleSettingsFirst -IdleAfterClose`，先采最小化 Settings，再采同一 Core 关窗后空闲。两段各 180 秒，ETL 全长 377.10 秒，事件与缓冲区均零丢失。E3 在最小化窗口保留 59.998、12.705、47.299 秒三条完整记录，关窗后保留 59.993、60.000 秒两条。按时长归一，最小化时 CPU package `EmiEnergy` 为每秒 27,887，关窗后为 28,415，差值为 **−1.86%**。前后基线夹住最小化的上一轮为 +14.2%，两轮 CPU package 的方向相反。E3 按 Settings 路径估算的 `CpuEnergy` 则复现为每秒 8.57，上一轮为 8.49。事件字段原值见 `build/ui-architecture/phase8-idle-reversed-180/idle-energy.csv`。本机已取得可重复的应用 CPU 能耗估算。整机 CPU package 的边际差值仍受背景负载和执行顺序影响。
+
+该轮 Settings 最小化记录 23,112 次已验证唤醒（128.39 次/秒），Core 在最小化期间为 0 次，关窗后为 2 次。与正序的 127.07 次/秒相近。

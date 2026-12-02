@@ -77,14 +77,16 @@ def idle_windows(directory):
     duration_us = round((trace_end - origin).total_seconds() * 1e6)
     with (directory / "workload/idle-windows.csv").open(encoding="utf-8-sig", newline="") as stream:
         windows = list(csv.DictReader(stream))
-    if (len(windows) not in (2, 3) or windows[0]["Stage"] != "idle_baseline" or int(windows[0]["SettingsPID"]) != 0
-            or int(windows[1]["SettingsPID"]) <= 0 or windows[0]["CorePID"] != windows[1]["CorePID"]
-            or windows[1]["Stage"] not in ("idle_focused", "idle_unfocused", "minimized")):
-        raise ValueError("A completed Core-only/Settings idle pair is required.")
-    if len(windows) == 3 and (windows[2]["Stage"] != "idle_after_close"
-                              or int(windows[2]["SettingsPID"]) != 0
-                              or windows[0]["CorePID"] != windows[2]["CorePID"]):
-        raise ValueError("The final idle window must contain only the original Core.")
+    settings_states = {"idle_focused", "idle_unfocused", "minimized"}
+    stages = tuple("settings" if row["Stage"] in settings_states else row["Stage"] for row in windows)
+    if stages not in (("idle_baseline", "settings"), ("settings", "idle_after_close"),
+                       ("idle_baseline", "settings", "idle_after_close")):
+        raise ValueError("A completed Core-only/Settings idle comparison is required.")
+    core_pid = int(windows[0]["CorePID"])
+    if core_pid <= 0 or any(int(row["CorePID"]) != core_pid
+                            or (int(row["SettingsPID"]) <= 0 if row["Stage"] in settings_states
+                                else int(row["SettingsPID"]) != 0) for row in windows):
+        raise ValueError("Inconsistent process identities across the idle comparison.")
     previous_end = 0
     for window in windows:
         start, end = [round((datetime.fromisoformat(window[key]) - origin).total_seconds() * 1e6)

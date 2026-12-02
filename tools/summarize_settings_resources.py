@@ -12,6 +12,7 @@ from statistics import median, quantiles
 METRICS = ("PrivateCommit", "PrivateWS", "WorkingSet", "Handles", "Gdi", "User")
 PRIVATE = ("PrivateCommit", "PrivateWS")
 POST = ("post_1s", "post_5s", "post_30s")
+POST_SECONDS = dict(zip(POST, (1, 5, 30)))
 STAGES = ("pre_open", "open_steady", "operation", *POST)
 PAGES = ("Appearance", "Hotkeys", "Plugins", "General")
 
@@ -71,6 +72,9 @@ def summarize(directory):
             data[batch, int(row["Round"]), row["Stage"]].append(row)
 
     rounds = []
+    long_checkpoints = set(metadata.get("CloseThirtySecondRounds") or [])
+    common_close_seconds = metadata.get("CloseSampleSeconds", 30)
+    trend_stage = f"post_{common_close_seconds}s"
     for close in closures:
         batch, index = int(close["Batch"]), int(close["Round"])
         if batch not in fair_batches:
@@ -83,8 +87,13 @@ def summarize(directory):
         if down <= before or up >= down:
             raise ValueError(f"Scrolling did not move both ways: {batch}/{index}.")
         stages = {}
+        last_close_seconds = 30 if index in long_checkpoints else common_close_seconds
         for stage in STAGES:
             rows = data[batch, index, stage]
+            if stage in POST and POST_SECONDS[stage] > last_close_seconds:
+                if rows:
+                    raise ValueError(f"Unexpected close checkpoint: {batch}/{index}/{stage}.")
+                continue
             if not rows:
                 raise ValueError(f"Missing required stage: {batch}/{index}/{stage}")
             alive = [row for row in rows if row["State"] == "alive"]
@@ -121,12 +130,15 @@ def summarize(directory):
             "idle_samples": len(rows), "idle": idle, "return": {}, "trend": {},
         }
         for stage in POST:
+            sampled = [row for row in batch_rounds if stage in row["stages"]]
+            if not sampled:
+                continue
             stage_data = {}
             for key in METRICS:
                 band = idle[key]
                 noise = band["max"] - band["min"]
-                last = [row["stages"][stage]["Core"][key] for row in batch_rounds]
-                before = [row["stages"]["pre_open"]["Core"][key] for row in batch_rounds]
+                last = [row["stages"][stage]["Core"][key] for row in sampled]
+                before = [row["stages"]["pre_open"]["Core"][key] for row in sampled]
                 delta = [after - pre for after, pre in zip(last, before)]
                 stage_data[key] = {
                     "inside_initial_band": sum(band["min"] <= value <= band["max"] for value in last),
@@ -138,7 +150,7 @@ def summarize(directory):
         for key in METRICS:
             # Exclude the first three cycles from the post-warm-up slope.
             # Last 5 versus first 5 of the warm range gives a second check.
-            values = [row["stages"]["post_30s"]["Core"][key] for row in batch_rounds]
+            values = [row["stages"][trend_stage]["Core"][key] for row in batch_rounds]
             warm = values[3:]
             if len(warm) >= 10:
                 slope = median((warm[j] - warm[i]) / (j - i)
@@ -148,6 +160,7 @@ def summarize(directory):
                 slope = shift = None
             noise = idle[key]["max"] - idle[key]["min"]
             batch_data["trend"][key] = {
+                "stage": trend_stage,
                 "first": values[0], "last": values[-1], "warm_slope_per_round": slope,
                 "late_minus_early_warm": shift, "noise_span": noise,
                 "growth_signal": shift is not None and slope > 0 and shift > noise,
@@ -158,10 +171,10 @@ def summarize(directory):
             batch_data["warm_reference"] = {}
             for key in METRICS:
                 band = describe([row["stages"]["pre_open"]["Core"][key] for row in reference])
-                post = [row["stages"]["post_30s"]["Core"][key] for row in repeated]
+                post = [row["stages"][trend_stage]["Core"][key] for row in repeated]
                 batch_data["warm_reference"][key] = {
                     "pre_open_rounds_11_to_20": band,
-                    "post_30s_rounds_21_onward": describe(post),
+                    f"{trend_stage}_rounds_21_onward": describe(post),
                     "inside_warm_band": sum(band["min"] <= value <= band["max"] for value in post),
                     "last_10_median_minus_warm_median": median(post[-10:]) - band["median"],
                 }
@@ -179,12 +192,16 @@ def summarize(directory):
             "stages": {},
         }
         for stage in STAGES:
+            sampled = [row for row in mode_rounds if stage in row["stages"]]
+            if not sampled:
+                continue
             stage_stats = {}
             for scope in ("Core", "Settings", "PrivateTree"):
-                values = [row["stages"][stage][scope] for row in mode_rounds if row["stages"][stage][scope] is not None]
+                values = [row["stages"][stage][scope] for row in sampled if row["stages"][stage][scope] is not None]
                 stage_stats[scope] = {key: describe([row[key] for row in values]) for key in values[0]} if values else None
-            stage_stats["RoundsWithOtherDescendants"] = sum(row["stages"][stage]["Other"] > 0 for row in mode_rounds)
-            stage_stats["RoundsWithSettings"] = sum(row["stages"][stage]["Settings"] is not None for row in mode_rounds)
+            stage_stats["RoundsSampled"] = len(sampled)
+            stage_stats["RoundsWithOtherDescendants"] = sum(row["stages"][stage]["Other"] > 0 for row in sampled)
+            stage_stats["RoundsWithSettings"] = sum(row["stages"][stage]["Settings"] is not None for row in sampled)
             mode_stats["stages"][stage] = stage_stats
         modes[mode] = mode_stats
 

@@ -25,9 +25,9 @@ CPU/GPU 点采样已完成。经临时管理员授权，轻量 WPR 轮取得零�
 | 检查项 | 状态 | 实测依据 |
 |---|---|---|
 | WinUI 设置进程和归属子进程回收 | 通过 | Win32／WinUI 对照中 WinUI 30/30 正常退出，后续 100/100 正常退出，关闭后 1／5／30 秒均未发现残留子进程。 [回收专项](settings_resource_recovery.md) · [100 轮记录](core_resource_attribution.md) |
-| Core 严格恢复与多轮增长 | 已修正 RPC 线程池创建路径，严格恢复未通过 | 二进制 DACL 修复后的五轮均只增加两个句柄。其中一个与 Windows 子进程启动时的 AppCompat 检查有关，另一个类型不可读。四页切换后的提交波动待归因。 [Core 归因](core_resource_attribution.md) |
+| Core 严格恢复与多轮增长 | 100 轮退出和稳定提交增幅在规格预算内，严格冷态仍有固定差额 | 二进制 DACL 修复版 100/100 正常退出，句柄始终为冷态 +2。内核 ETW 将这两个句柄归因到 Windows AppCompat，均在 Core 退出时释放。最终关闭后 30 秒私有提交较冷态中位数高 152 KiB。 [Core 归因](core_resource_attribution.md) |
 | Settings 稳定内存与长期导航 | 建议预算未达到，增长归因未完成 | Ready 后 2 秒完整首屏中位为 82.31／32.59 MiB；有限轮次无法判定是否存在持续增长。 [框架基线](ui_performance_baseline.md) · [导航与长会话](ui_navigation_stress.md) |
-| 空闲性能与渲染 | 已找到 DWM 输出候选，复现最小化唤醒和 E3 估算 | DWM 周期内唯一成功 Present 的显示估计为 185.53 ms，面板像素待验证。最小化 Settings 三次测得约 127 次唤醒/秒。最新轮在开窗前、最小化和关窗后各取得两个完整能耗记录，长期增量仍待交替复测。 [CPU/GPU 报告](ui_rendering_performance.md) |
+| 空闲性能与渲染 | 已实测桌面图像和重复应用能耗估算 | DWM 输出候选 185.53 ms。五轮带 QPC 时戳的桌面采样显示首个非均一客户区中位数 152.51 ms，面板光学时间待验证。四次最小化测得约 127–128 次唤醒/秒，正反序的 Settings E3 CPU 估算相近，CPU package 整机读数方向不同。 [CPU/GPU 报告](ui_rendering_performance.md) |
 | 启动、交互与功能 | 已跑功能通过，多轮延迟对照待测 | 解锁后的完整回归 48/48，独立功能进程与 Settings 并行测试 6/6，生产 Core 同实例截图保存、本地 OCR、离线翻译、竖向拼接和定区录屏对照各 2/2。维持现有页面生命周期及默认堆。 [试验结果](ui_optimization_report.md) |
 
 命名管道 DACL 改动后重新构建 Release Core 和输入设置测试。交互桌面完整回归 **48/48**，耗时 91.61 秒。日志位于 `build/ui-architecture/binary-acl-full-regression.log`。
@@ -85,3 +85,5 @@ CPU/GPU 点采样已完成。经临时管理员授权，轻量 WPR 轮取得零�
 分段采样将导入时的主要提交增量定位到 CTranslate2 间接导入 NumPy。基线导入 NumPy 后的进程峰值约 508 MiB，限制 OpenBLAS 为一线程后约 25 MiB。提前构造模型约能减少构造阶段 12 MiB，完整进程峰值基本相同。只跳过 cuDNN 的显式预加载也基本无差异，当前 CTranslate2 DLL 对 cuDNN 有直接依赖。关掉 MKL 内部内存池或换后端的收益主要出现在推理阶段，未降低模型构造峰值。分段数据见 `phase9-runtime-loading-ab-verified.json` 与 `phase9-runtime-numpy-loading.json`。
 
 正式 worker 入口在导入运行库前将 `OPENBLAS_NUM_THREADS` 设为 1，仍使用两条 CTranslate2 内部推理线程。按两个方向各两次、交替运行原版和新冻结版，Job 上限 250／400／600 MiB 时，新版分别 4/4 成功，原版均 0/4。1024 MiB 下两版均 4/4，译文一致。原版成功峰值为 651.58–653.27 MiB，新版所有轮次为 168.79–170.90 MiB。新冻结版测试显式继承了 `OPENBLAS_NUM_THREADS=16`，验证 worker 能在自有进程内覆盖该值。复测验证了进程级限额，实际整机低提交余量仍未测。原始数据在 `build/ui-architecture/phase9-worker-production-cap/results.jsonl`。同一新冻结版通过现有离线翻译插件和 OCR → 翻译集成测试。
+
+随后在本机实际压低系统提交余量，以每方向一次正常对照和四次低余量启动运行相同冻结 worker、模型与加密输入。未使用进程 Job 内存限额。低余量组启动前可用提交为 665.03–665.75 MiB，运行中观测最低 480.86 MiB，整机提交上限没有扩张。8/8 正常退出，各方向译文均与对照一致。轮间释放夹具提交的私有页，并记录进程每约 15 ms 的系统计数。该结果覆盖独立 worker 的冷启动与短句推理。原始数据位于 `build/ui-architecture/phase9-system-commit-low/results.jsonl`。

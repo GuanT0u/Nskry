@@ -9,6 +9,7 @@ param(
     [ValidateRange(0, 3600)][int]$BaselineSeconds = 90,
     [ValidateRange(0, 1000)][int]$FourPageLoops = 30,
     [ValidateSet(1, 5, 30)][int]$CloseSampleSeconds = 30,
+    [ValidateRange(1,100)][int[]]$CloseThirtySecondRounds,
     [string]$HandleInventoryExecutable,
     [ValidateRange(1, 100)][int[]]$HandleInventoryRounds,
     [switch]$NavigationHandleInventory,
@@ -17,6 +18,7 @@ param(
     [ValidateSet('Mixed', 'Idle', 'Navigation', 'Save')][string]$LongSessionWorkload = 'Mixed',
     [ValidateSet('Focused', 'Unfocused', 'Minimized')][string]$IdleComparisonState,
     [switch]$IdleAfterClose,
+    [switch]$IdleSettingsFirst,
     [switch]$GpuCounters,
     [switch]$FixtureOpenCommand,
     [ValidateSet('Win32', 'WinUI', 'Win32-WinUI-Win32-WinUI')][string]$BatchOrder = 'Win32-WinUI-Win32-WinUI',
@@ -39,6 +41,7 @@ if ($LongSessionSeconds -and ($BatchOrder -ne 'WinUI' -or $FourPageLoops -or $Fi
 }
 if ($GpuCounters -and !$LongSessionSeconds) { throw 'GPU counter sampling requires a long session.' }
 if ($IdleAfterClose -and !$IdleComparisonState) { throw '-IdleAfterClose requires -IdleComparisonState.' }
+if ($IdleSettingsFirst -and !$IdleAfterClose) { throw '-IdleSettingsFirst requires -IdleAfterClose.' }
 if ($IdleComparisonState -and ($LongSessionWorkload -ne 'Idle' -or !$LongSessionSeconds -or
         $BaselineSeconds -ne $LongSessionSeconds)) {
     throw 'Idle comparison requires equally long Core-only and Settings idle windows.'
@@ -78,8 +81,10 @@ $os = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
     LongSessionWorkload = $LongSessionWorkload
     IdleComparisonState = $IdleComparisonState
     IdleAfterClose = [bool]$IdleAfterClose
+    IdleSettingsFirst = [bool]$IdleSettingsFirst
     GpuCounters = [bool]$GpuCounters
     CloseSampleSeconds = $CloseSampleSeconds
+    CloseThirtySecondRounds = @($CloseThirtySecondRounds)
     OpenVia = if ($FixtureOpenCommand) { 'core.settings command in disposable fixture' } else { 'tray' }
     HandleInventory = if ($inventory) { Get-FileHash -LiteralPath $inventory }
     HandleInventoryRounds = @($HandleInventoryRounds)
@@ -352,7 +357,8 @@ function Close-Settings($View, $Collector, $Context) {
         if (![SettingsResourceProbe]::PostMessage($View.Window, 0x10, [IntPtr]::Zero, [IntPtr]::Zero)) {
             throw 'Could not request Settings close.'
         }
-        foreach ($targetMs in (1000, 5000, 30000 | Where-Object { $_ -le $CloseSampleSeconds * 1000 })) {
+        $closeSeconds = if ($Context.Round -in $CloseThirtySecondRounds) { 30 } else { $CloseSampleSeconds }
+        foreach ($targetMs in (1000, 5000, 30000 | Where-Object { $_ -le $closeSeconds * 1000 })) {
             if ($watch -and !$exit) {
                 $remaining = [Math]::Max(0, [Math]::Floor($targetMs - $since.Elapsed.TotalMilliseconds - 5))
                 $exit = $watch.Wait($since, $remaining)
@@ -386,6 +392,9 @@ function Close-Settings($View, $Collector, $Context) {
                     }
                 }
             }
+        }
+        if ($watch -and !$exit) {
+            throw 'Settings did not exit within the requested sampling window.'
         }
         if (!$watch -and $closeMs -eq '') { $outcome = 'window_timeout' }
         [pscustomobject]@{
@@ -581,7 +590,7 @@ function Measure-Batch([string]$Mode, [int]$Batch, [bool]$NavigationOnly) {
         $context = @{ Mode = $Mode; Batch = $Batch; Round = 0; Core = $core.Id }
         Write-ProgressLine "batch $Batch $Mode Core PID $($core.Id)"
         Start-Sleep -Seconds 3
-        if (!$NavigationOnly) {
+        if (!$NavigationOnly -and !$IdleSettingsFirst) {
             Measure-CoreIdle $collector $context 'idle_baseline'
         }
         for ($round = 1; $round -le $(if ($NavigationOnly -or $LongSessionSeconds) { 1 } else { $RoundsPerBatch }); $round++) {
