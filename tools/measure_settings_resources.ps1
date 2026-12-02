@@ -174,6 +174,7 @@ function Find-SettingsTarget($Core, [string]$Mode) {
 
 function Open-Settings($Core, [IntPtr]$MainWindow, $Context) {
     $anchor = [IntPtr]((150 -shl 16) -bor 150)
+    $requestUtc = [DateTime]::UtcNow.ToString('o')
     $clock = [Diagnostics.Stopwatch]::StartNew()
     if ($FixtureOpenCommand) {
         if (![SettingsResourceProbe]::PostMessage($MainWindow, 0x86f0, [IntPtr]0x4e534b, [IntPtr]::Zero)) {
@@ -181,6 +182,7 @@ function Open-Settings($Core, [IntPtr]$MainWindow, $Context) {
         }
         $target = Wait-For { Find-SettingsTarget $Core $Context.Mode } 'fixture settings window'
         $target | Add-Member -NotePropertyName ReadyMs -NotePropertyValue $clock.Elapsed.TotalMilliseconds
+        $target | Add-Member -NotePropertyName OpenRequestUtc -NotePropertyValue $requestUtc
         return $target
     }
     $problem = ''
@@ -208,6 +210,7 @@ function Open-Settings($Core, [IntPtr]$MainWindow, $Context) {
         }) 'open_attempts.csv'
         if ($target) {
             $target | Add-Member -NotePropertyName ReadyMs -NotePropertyValue $clock.Elapsed.TotalMilliseconds
+            $target | Add-Member -NotePropertyName OpenRequestUtc -NotePropertyValue $requestUtc
             return $target
         }
         [void][SettingsResourceProbe]::PostMessage($MainWindow, 0x1f, [IntPtr]::Zero, [IntPtr]::Zero)
@@ -379,6 +382,7 @@ function Close-Settings($View, $Collector, $Context) {
         [pscustomobject]@{
             Mode = $Context.Mode; Batch = $Context.Batch; Round = $Context.Round; CorePID = $Context.Core
             SettingsPID = $View.SettingsPid; OpenMs = [Math]::Round($View.ReadyMs, 3)
+            OpenRequestUtc = $View.OpenRequestUtc
             CloseMs = $closeMs; Outcome = $outcome; ExitCode = $code
         }
     } finally { if ($watch) { $watch.Dispose() } }

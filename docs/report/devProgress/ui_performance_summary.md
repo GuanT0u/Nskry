@@ -18,7 +18,7 @@
 
 拆分负载后，12 分钟静置／导航／周期保存的晚段私有提交分别变化 −0.16／+0.93／+1.19 MiB。周期保存复测为 +2.16 MiB，快照将后段变化缩小到已有私有地址区间的提交。当前缺少堆分配栈和对象保留关系，无法确认具体来源或泄漏。 [负载拆分报告](ui_optimization_report.md)
 
-CPU/GPU 点采样已完成。WPR 记录受当前 Windows 性能分析策略阻拦，仍缺首帧、调度唤醒和合成轨迹。阶段 4 正式采用门槛仍待验收，干净系统按此前约定暂缓。 [CPU/GPU 报告](ui_rendering_performance.md)
+CPU/GPU 点采样已完成。经临时管理员授权，轻量 WPR 轮取得零丢失的调度与合成记录；DWM 首次归属 Settings 渲染为开窗请求后 181.19 ms。12 对桌面采样区分了窗口就绪和画面稳定。物理显示首帧、长时空闲唤醒和能耗仍缺充分证据。阶段 4 正式采用门槛仍待验收，干净系统按此前约定暂缓。 [CPU/GPU 报告](ui_rendering_performance.md)
 
 ## 验收状态
 
@@ -27,7 +27,7 @@ CPU/GPU 点采样已完成。WPR 记录受当前 Windows 性能分析策略阻�
 | WinUI 设置进程和归属子进程回收 | 通过 | Win32／WinUI 对照中 WinUI 30/30 正常退出，后续 100/100 正常退出，关闭后 1／5／30 秒均未发现残留子进程。 [回收专项](settings_resource_recovery.md) · [100 轮记录](core_resource_attribution.md) |
 | Core 严格恢复与多轮增长 | 严格恢复未通过，持续增长证据不足 | 关闭后常驻句柄从 182 变为 196，后续 80 轮保持 196。100 轮中预热后私有提交出现轻微上移，未完成分配归因。 [Core 归因](core_resource_attribution.md) |
 | Settings 稳定内存与长期导航 | 建议预算未达到，增长归因未完成 | Ready 后 2 秒完整首屏中位为 82.31／32.59 MiB；有限轮次无法判定是否存在持续增长。 [框架基线](ui_performance_baseline.md) · [导航与长会话](ui_navigation_stress.md) |
-| 空闲性能与渲染 | 点采样完成，首帧、唤醒和能耗证据不足 | 默认堆 30 分钟的三种空闲态 CPU 中位数均为 0%；5 秒点采样无法覆盖短促峰值。 [CPU/GPU 报告](ui_rendering_performance.md) |
+| 空闲性能与渲染 | 点采样与短时合成、调度完成，物理显示首帧和长时能耗证据不足 | 默认堆 30 分钟的三种空闲态 CPU 中位数均为 0%；5 秒点采样无法覆盖短促峰值。 [CPU/GPU 报告](ui_rendering_performance.md) |
 | 启动、交互与功能 | 已跑功能通过，多轮延迟对照待测 | 解锁后的完整回归 48/48，独立功能进程与 Settings 并行测试 6/6，生产 Core 同实例截图保存、本地 OCR、离线翻译、竖向拼接和定区录屏对照各 2/2。维持现有页面生命周期及默认堆。 [试验结果](ui_optimization_report.md) |
 
 ## 生产 Core 同实例插件并发补测

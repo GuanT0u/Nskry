@@ -41,3 +41,7 @@
 与上批相比，私有提交的预设增长信号没有重现。预热早晚中位数差 +0.54 MiB，但成对斜率中位数为 0，且后 80 轮全部处于预热区间。总工作集仍出现小幅上移信号。严格恢复仍未通过。Core 同一进程的快照从开窗前 182 个句柄变为第 1 轮后 198 个，第 10 和 100 轮后均为 196 个。第 10 到第 100 轮与初始状态的类型差完全一致，包括一个线程池工厂、一个 I/O 完成端口及两个等待完成包，四个句柄类型不可读。现有证据支持首次使用后的常驻开销，无法仅凭对象类型精确归属私有提交。
 
 第 85 轮发生父进程 PID 复用。四个系统进程均比该轮 Settings 早一天以上创建，故保存原始 CSV，并仅从派生汇总排除 80 条误归属记录。原始 CSV 和 PSS 快照位于 `build/ui-architecture/phase4-core-100-repeat-2e98e1c`，派生统计和创建时间证据位于 `build/ui-architecture/phase4-core-100-repeat-verified-2e98e1c`。采样器已加入创建时间校验和对持续存在但无法读取的旧进程的排除逻辑。修正后的实跑一轮正常退出，路径为 `build/ui-architecture/phase4-collector-fixed-smoke`。
+
+## 关窗后的线程栈
+
+独立旁路轮在同一个隔离 Core 上开窗前、Settings 正常退出后 30 秒分别执行 CDB 非侵入式附加（`-pv`、`~* k` 和 `!tp pool 0 1`）。开窗前识别到 2 个 Windows 线程池，关窗后为 3 个。原有 3 个池工作线程仍在，新增 2 个，均停在 `ntdll!TppWorkerThread → NtWaitForWorkViaWorkerFactory`，3 个池的队列长度均为 0。GDI+ 后台线程在开窗前已存在。句柄表从 182 到 198，与 100 轮首轮相符。证据确认一部分残留属于空闲线程池，未识别到设置 IPC 工作线程残留，额外线程池最初由谁创建、私有提交的完整分配来源仍未知。保留现有生命周期，避免强行清理 Windows 管理的池。原始证据见 `build/ui-architecture/phase4-core-pool-stacks`。 [线程池诊断命令](https://learn.microsoft.com/en-us/windows-hardware/drivers/debuggercmds/-tp)
