@@ -1275,43 +1275,17 @@ LRESULT PipWindow::HandleToolbarMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
                 if (item.action == AnnotationAction::Undo) { m_annotationEngine.Undo(); UpdateOverlayFromEngine(); return 0; }
                 if (item.action == AnnotationAction::Redo) { m_annotationEngine.Redo(); UpdateOverlayFromEngine(); return 0; }
 
-                if (item.action == AnnotationAction::Width) { // Width
-                    m_annotationEngine.SetStrokeWidth(item.widthVal);
-                    m_annotationEngine.SetFontSize(item.widthVal == 2 ? 14 : (item.widthVal == 4 ? 18 : 26));
-                    RECT rc{}; ::GetClientRect(m_hwnd, &rc);
-                    BuildToolbar(rc.right, rc.bottom);
-                    return 0;
-                }
-
-                if (item.action == AnnotationAction::Color) { // Color
-                    m_annotationEngine.SetColor(item.color);
-                    RECT rc{}; ::GetClientRect(m_hwnd, &rc);
-                    BuildToolbar(rc.right, rc.bottom);
-                    return 0;
-                }
-
                 if (item.action == AnnotationAction::MosaicStrength) {
                     m_mosaicSlider.Focus();
                     return 0;
                 }
 
-                if (item.action == AnnotationAction::ToggleShapes) {
-                    ToggleShapeTool(m_annotationEngine);
-                    RECT rc{}; ::GetClientRect(m_hwnd, &rc);
+                const auto previousTool = m_annotationEngine.GetTool();
+                if (item.ApplySetting(m_annotationEngine)) {
+                    RECT rc{};
+                    ::GetClientRect(m_hwnd, &rc);
                     BuildToolbar(rc.right, rc.bottom);
-                    UpdateOverlayFromEngine();
-                    return 0;
-                }
-
-                if (item.tool != ToolType::None) {
-                    if (item.action != AnnotationAction::ChooseShape && m_annotationEngine.GetTool() == item.tool) {
-                        m_annotationEngine.SetTool(ToolType::None);
-                    } else {
-                        m_annotationEngine.SetTool(item.tool);
-                    }
-                    RECT rc{}; ::GetClientRect(m_hwnd, &rc);
-                    BuildToolbar(rc.right, rc.bottom);
-                    UpdateOverlayFromEngine();
+                    if (m_annotationEngine.GetTool() != previousTool) UpdateOverlayFromEngine();
                     return 0;
                 }
             }

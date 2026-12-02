@@ -101,12 +101,12 @@ target_link_libraries(Nskry PRIVATE
 target_precompile_headers(Nskry PRIVATE src/pch.h)
 
 # Official plugins use the same packaged form that Settings and Setup consume.
-add_subdirectory(plugins/nskry-scroll)
-add_subdirectory(plugins/nskry-ocr)
-add_subdirectory(plugins/nskry-ocr-provider)
-add_subdirectory(plugins/nskry-record)
-add_subdirectory(plugins/nskry-translate)
-foreach(plugin nskry_scroll nskry_ocr nskry_record nskry_translate)
+set(nskry_plugins nskry_scroll nskry_ocr nskry_ocr_provider nskry_record nskry_translate)
+foreach(plugin IN LISTS nskry_plugins)
+    string(REPLACE "_" "-" directory "${plugin}")
+    add_subdirectory("plugins/${directory}")
+endforeach()
+foreach(plugin IN LISTS nskry_plugins)
     nskry_check_plugin_boundary(${plugin})
 endforeach()
 
@@ -371,10 +371,8 @@ if (BUILD_TESTING)
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/ocr/fixtures/explorer_dark_zh.png" 1)
     set_tests_properties(NskryOcrExplorerFixture PROPERTIES TIMEOUT 25)
 
-    add_executable(NskryOcrArbitrationTests
-        tests/ocr_arbitration_tests.cpp
-        plugins/nskry-ocr/src/ocr_arbitration.cpp)
-    target_include_directories(NskryOcrArbitrationTests PRIVATE plugins/nskry-ocr/src)
+    add_executable(NskryOcrArbitrationTests tests/ocr_arbitration_tests.cpp)
+    target_link_libraries(NskryOcrArbitrationTests PRIVATE nskry_ocr_arbitration)
     target_compile_definitions(NskryOcrArbitrationTests PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
     if (MSVC)
         target_compile_options(NskryOcrArbitrationTests PRIVATE /utf-8)

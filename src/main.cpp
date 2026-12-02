@@ -713,37 +713,34 @@ static void OnSelectionComplete(nskry::SelectionAction action, nskry::SelectionR
     switch (action) {
     case nskry::SelectionAction::Copy:
         if (result.bitmap) {
-            if (!CopyBitmapToClipboard(result.bitmap))
+            if (!CopyBitmapToClipboard(result.bitmap.get()))
                 ShowPluginNotification(L"The screenshot could not be copied to the clipboard.", 3500);
-            ::DeleteObject(result.bitmap);
         }
         break;
 
     case nskry::SelectionAction::Save:
         if (result.bitmap) {
-            SaveBitmapToFile(result.bitmap, result.bitmapWidth, result.bitmapHeight);
-            ::DeleteObject(result.bitmap);
+            SaveBitmapToFile(result.bitmap.get(), result.bitmapWidth, result.bitmapHeight);
         }
         break;
 
     case nskry::SelectionAction::Edit:
-        OpenBitmapEditor(result.bitmap, result.bitmapWidth, result.bitmapHeight);
+        OpenBitmapEditor(result.bitmap.release(), result.bitmapWidth, result.bitmapHeight);
         break;
 
     case nskry::SelectionAction::Pin:
         if (result.bitmap) {
             auto pin = std::make_unique<nskry::PinWindow>(
-                result.bitmap, result.bitmapWidth, result.bitmapHeight, NotifyPinClosed,
+                result.bitmap.get(), result.bitmapWidth, result.bitmapHeight, NotifyPinClosed,
                 GetEnabledImageActions(), result.screenRegion, OpenBitmapEditor, std::move(result.annotationEngine));
+            result.bitmap.release(); // PinWindow now owns the bitmap.
             pin->SetVisualSettings(nskry::SettingsManager::Instance().GetUserSettings().visuals);
             if (pin->Show()) g_pins.push_back(std::move(pin));
             else ShowPluginNotification(L"The pin window could not be created.", 3500);
-            // PinWindow takes ownership of bitmap
         }
         break;
 
     case nskry::SelectionAction::PiP:
-        if (result.bitmap) ::DeleteObject(result.bitmap);
         if (result.targetHwnd)
             StartPiP(result.targetHwnd, result.crop, result.screenRegion, std::move(result.annotationEngine));
         else ShowPluginNotification(nskry::UiText(L"Select a region inside a window to start monitoring.",
@@ -758,7 +755,7 @@ static void OnSelectionComplete(nskry::SelectionAction action, nskry::SelectionR
             context.mainHwnd = g_mainHwnd;
             context.d3dDevice = g_device ? g_device->Device() : nullptr;
             context.d3dContext = g_device ? g_device->Context() : nullptr;
-            context.capturedBitmap = result.bitmap;
+            context.capturedBitmap = result.bitmap.get();
             context.capturedRegion = result.screenRegion;
             context.sourceHwnd = result.targetHwnd;
             context.showNotification = ShowPluginNotification;
@@ -766,7 +763,6 @@ static void OnSelectionComplete(nskry::SelectionAction action, nskry::SelectionR
             context.openBitmapEditor = OpenBitmapEditor;
             if (!nskry::PluginManager::Instance().ExecutePlugin(result.pluginId, context, result.pluginActionId))
                 ShowPluginNotification(L"The plugin could not be loaded or did not complete successfully.", 3500);
-            ::DeleteObject(result.bitmap);
         }
         break;
 

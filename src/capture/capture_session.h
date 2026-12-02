@@ -1,5 +1,6 @@
 #pragma once
 
+#include "capture/crop_region.h"
 #include "capture/d3d_device.h"
 #include "capture/callback_gate.h"
 #include <winrt/Windows.Foundation.h>
@@ -10,15 +11,6 @@
 #include <condition_variable>
 
 namespace nskry {
-
-/// Axis-aligned rectangle describing the sub-region to crop from a captured frame.
-/// Coordinates are relative to the top-left of the captured window content.
-struct CropRegion {
-    int x      = 0;
-    int y      = 0;
-    int width  = 0;
-    int height = 0;
-};
 
 /// WGC-based capture session that captures a target HWND, crops the specified
 /// sub-region on the GPU, and delivers the cropped texture via a callback.

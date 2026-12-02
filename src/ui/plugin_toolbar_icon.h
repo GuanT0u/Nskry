@@ -1,5 +1,5 @@
 #pragma once
-#include "core/plugin_manifest.h"
+#include "core/plugin_actions.h"
 #include "ui/toolbar_glyph.h"
 #include <iterator>
 

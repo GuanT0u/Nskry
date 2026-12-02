@@ -34,6 +34,31 @@ inline void ToggleShapeTool(AnnotationEngine& engine) {
 
 inline constexpr ToolType AnnotationShapeTools[] = {ToolType::Rect, ToolType::Ellipse, ToolType::Line};
 
+struct AnnotationWidthChoice {
+    int stroke;
+    int fontSize;
+    const wchar_t* label;
+};
+inline constexpr AnnotationWidthChoice AnnotationWidths[] = {{2, 14, L"2"}, {4, 18, L"4"}, {8, 26, L"8"}};
+inline constexpr COLORREF AnnotationColors[] = {
+    RGB(255,59,48), RGB(255,149,0), RGB(255,204,0), RGB(52,199,89),
+    RGB(0,122,255), RGB(175,82,222), RGB(240,240,245), RGB(30,30,35)
+};
+
+inline void ApplyAnnotationWidth(AnnotationEngine& engine, int width) {
+    for (const auto& choice : AnnotationWidths) {
+        if (choice.stroke == width) {
+            engine.SetStrokeWidth(choice.stroke);
+            engine.SetFontSize(choice.fontSize);
+            return;
+        }
+    }
+}
+
+inline void ToggleAnnotationTool(AnnotationEngine& engine, ToolType tool) {
+    engine.SetTool(engine.GetTool() == tool ? ToolType::None : tool);
+}
+
 inline const wchar_t* AnnotationShapeLabel(ToolType shape) {
     switch (shape) {
     case ToolType::Ellipse: return UiText(L"Ellipse", L"椭圆");

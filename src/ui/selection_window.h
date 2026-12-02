@@ -1,9 +1,9 @@
 #pragma once
 
-#include "interop/window_enumerator.h"
-#include "capture/capture_session.h"
+#include "interop/window_info.h"
+#include "capture/crop_region.h"
 #include "ui/annotation/annotation_engine.h"
-#include "core/plugin_manager.h"
+#include "core/plugin_actions.h"
 #include "ui/toolbar_accessibility.h"
 #include "ui/editor_icons.h"
 #include "ui/annotation_toolbar_controls.h"
@@ -12,6 +12,8 @@
 #include <functional>
 #include <vector>
 #include <mutex>
+#include <memory>
+#include <type_traits>
 
 namespace nskry {
 
@@ -31,47 +33,19 @@ enum class SelectionAction {
 
 /// Result data produced by SelectionWindow after region selection.
 struct SelectionResult {
+    struct DeleteBitmap {
+        void operator()(HBITMAP image) const noexcept { ::DeleteObject(image); }
+    };
+
     HWND                  targetHwnd{};    // The window under the selection start point
     CropRegion            crop{};          // Crop region relative to targetHwnd (for PiP)
-    HBITMAP               bitmap{};        // Static screenshot of selected area. Caller takes ownership.
+    std::unique_ptr<std::remove_pointer_t<HBITMAP>, DeleteBitmap> bitmap;
     int                   bitmapWidth{};
     int                   bitmapHeight{};
-    std::vector<uint32_t> overlayPixels;   // Transparent ARGB annotation overlay for PiP
     AnnotationEngine      annotationEngine; // Preserves vector shapes for secondary editing
     std::wstring          pluginId;
     std::wstring          pluginActionId;
     RECT                  screenRegion{};
-
-    SelectionResult() = default;
-    SelectionResult(SelectionResult&&) noexcept            = default;
-    SelectionResult& operator=(SelectionResult&&) noexcept = default;
-    SelectionResult(const SelectionResult& other)
-        : targetHwnd(other.targetHwnd)
-        , crop(other.crop)
-        , bitmap(other.bitmap)
-        , bitmapWidth(other.bitmapWidth)
-        , bitmapHeight(other.bitmapHeight)
-        , overlayPixels(other.overlayPixels)
-        , annotationEngine(other.annotationEngine.Clone())
-        , pluginId(other.pluginId)
-        , pluginActionId(other.pluginActionId)
-        , screenRegion(other.screenRegion)
-    {}
-    SelectionResult& operator=(const SelectionResult& other) {
-        if (this != &other) {
-            targetHwnd = other.targetHwnd;
-            crop = other.crop;
-            bitmap = other.bitmap;
-            bitmapWidth = other.bitmapWidth;
-            bitmapHeight = other.bitmapHeight;
-            overlayPixels = other.overlayPixels;
-            annotationEngine = other.annotationEngine.Clone();
-            pluginId = other.pluginId;
-            pluginActionId = other.pluginActionId;
-            screenRegion = other.screenRegion;
-        }
-        return *this;
-    }
 };
 
 // ============================================================================
@@ -217,7 +191,6 @@ private:
     int m_toolbarFocus = -1;
     UINT m_toolbarDpi = 96;
     DesktopPalette m_toolbarPalette;
-    HBITMAP                  m_capturedBitmap{};
 
     // Annotation Engine & In-place Text Editing
     AnnotationEngine m_annotationEngine;

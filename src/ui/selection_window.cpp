@@ -1,5 +1,6 @@
 #include "pch.h"
 #include "ui/selection_window.h"
+#include "interop/window_enumerator.h"
 #include "ui/precision_loupe.h"
 #include "ui/interaction_visuals.h"
 #include "ui/toolbar_layout.h"
@@ -627,11 +628,7 @@ void SelectionWindow::ActivateToolbarItem(ToolbarItem item) {
         return;
 
     case ToolbarItemType::ToolToggle:
-        if (m_annotationEngine.GetTool() == item.tool) {
-            m_annotationEngine.SetTool(ToolType::None);
-        } else {
-            m_annotationEngine.SetTool(item.tool);
-        }
+        ToggleAnnotationTool(m_annotationEngine, item.tool);
         BuildToolbar(m_finalRect);
         ::InvalidateRect(m_hwnd, nullptr, FALSE);
         return;
@@ -647,7 +644,7 @@ void SelectionWindow::ActivateToolbarItem(ToolbarItem item) {
         return;
 
     case ToolbarItemType::WidthChoice:
-        m_annotationEngine.SetStrokeWidth(item.widthVal);
+        ApplyAnnotationWidth(m_annotationEngine, item.widthVal);
         BuildToolbar(m_finalRect);
         ::InvalidateRect(m_hwnd, nullptr, FALSE);
         return;
@@ -855,26 +852,15 @@ void SelectionWindow::BuildToolbar(RECT selRect) {
                 place(std::move(item), dip(32));
             }
         }
-        for (int width : {2, 4, 8}) {
+        for (const auto& width : AnnotationWidths) {
             ToolbarItem item;
             item.type = ToolbarItemType::WidthChoice;
-            item.widthVal = width;
-            item.label = std::to_wstring(width);
-            item.selected = m_annotationEngine.GetStrokeWidth() == width;
+            item.widthVal = width.stroke;
+            item.label = width.label;
+            item.selected = m_annotationEngine.GetStrokeWidth() == width.stroke;
             place(std::move(item), dip(32));
         }
-        COLORREF colors[] = {
-            RGB(255, 59, 48),   // Red
-            RGB(255, 149, 0),  // Orange
-            RGB(255, 204, 0),  // Yellow
-            RGB(52, 199, 89),  // Green
-            RGB(0, 122, 255),  // Blue
-            RGB(175, 82, 222), // Purple
-            RGB(240, 240, 245),// White
-            RGB(30, 30, 35)    // Dark
-        };
-
-        for (COLORREF color : colors) {
+        for (COLORREF color : AnnotationColors) {
             ToolbarItem item;
             item.type = ToolbarItemType::ColorChoice;
             item.color = color;
@@ -1084,20 +1070,9 @@ void SelectionWindow::FinishWithAction(SelectionAction action, std::wstring plug
     if (action != SelectionAction::Cancel) {
         CommitTextEdit();
 
-        // If there are annotations, bake them onto the bitmap; otherwise normal capture
-        if (action == SelectionAction::Pin || m_annotationEngine.IsEmpty()) {
-            m_capturedBitmap = CaptureSelectedRegion(m_finalRect);
-        } else {
-            m_capturedBitmap = m_annotationEngine.BakeToBitmap(
-                m_hdcSnapshot, m_finalRect,
-                m_finalRect.right - m_finalRect.left,
-                m_finalRect.bottom - m_finalRect.top);
-        }
-
         result.targetHwnd  = m_targetHwnd;
         result.pluginId = std::move(pluginId);
         result.pluginActionId = std::move(actionId);
-        result.bitmap      = m_capturedBitmap;
         result.bitmapWidth = m_finalRect.right  - m_finalRect.left;
         result.bitmapHeight= m_finalRect.bottom - m_finalRect.top;
 
@@ -1109,19 +1084,13 @@ void SelectionWindow::FinishWithAction(SelectionAction action, std::wstring plug
         result.crop.width  = result.bitmapWidth;
         result.crop.height = result.bitmapHeight;
 
-        // If PiP action and we have annotations, extract the overlay
-        if (action == SelectionAction::PiP && !m_annotationEngine.IsEmpty()) {
-            result.overlayPixels = m_annotationEngine.RenderOverlayRgba(
-                m_hdcSnapshot, m_finalRect.left, m_finalRect.top,
-                result.crop.width, result.crop.height);
-        }
-        result.annotationEngine = m_annotationEngine.Clone();
+        if (action == SelectionAction::Pin || action == SelectionAction::PiP)
+            result.annotationEngine = m_annotationEngine.Clone();
 
-        m_capturedBitmap = nullptr; // transferred to caller
-    } else {
-        if (m_capturedBitmap) {
-            ::DeleteObject(m_capturedBitmap);
-            m_capturedBitmap = nullptr;
+        if (action != SelectionAction::PiP) {
+            result.bitmap.reset(action == SelectionAction::Pin || m_annotationEngine.IsEmpty()
+                ? CaptureSelectedRegion(m_finalRect)
+                : m_annotationEngine.BakeToBitmap(m_hdcSnapshot, m_finalRect, result.bitmapWidth, result.bitmapHeight));
         }
     }
 

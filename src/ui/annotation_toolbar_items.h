@@ -17,6 +17,18 @@ struct AnnotationToolbarItem {
     bool selected = false;
 
     bool IsSeparator() const { return action == AnnotationAction::Separator; }
+    bool ApplySetting(AnnotationEngine& engine) const {
+        switch (action) {
+        case AnnotationAction::SelectTool: ToggleAnnotationTool(engine, tool); break;
+        case AnnotationAction::ChooseShape: engine.SetTool(tool); break;
+        case AnnotationAction::ToggleShapes: ToggleShapeTool(engine); break;
+        case AnnotationAction::Width: ApplyAnnotationWidth(engine, widthVal); break;
+        case AnnotationAction::Color: engine.SetColor(color); break;
+        default: return false;
+        }
+        return true;
+    }
+
     EditorIcon Icon() const {
         if (action == AnnotationAction::ToggleShapes) return EditorIcon::Shapes;
         if (action == AnnotationAction::Undo) return EditorIcon::Undo;
@@ -67,16 +79,12 @@ inline std::vector<AnnotationToolbarItem> BuildAnnotationToolbarItems(const Anno
             items.push_back(item);
         }
     }
-    constexpr int widths[] = {2, 4, 8};
-    constexpr const wchar_t* labels[] = {L"2", L"4", L"8"};
-    for (size_t i = 0; i < std::size(widths); ++i) {
-        AnnotationToolbarItem item{{}, ToolType::None, Action::Width, labels[i], widths[i]};
-        item.selected = engine.GetStrokeWidth() == widths[i];
+    for (const auto& width : AnnotationWidths) {
+        AnnotationToolbarItem item{{}, ToolType::None, Action::Width, width.label, width.stroke};
+        item.selected = engine.GetStrokeWidth() == width.stroke;
         items.push_back(item);
     }
-    constexpr COLORREF colors[] = {RGB(255,59,48), RGB(255,149,0), RGB(255,204,0), RGB(52,199,89),
-                                   RGB(0,122,255), RGB(175,82,222), RGB(240,240,245), RGB(30,30,35)};
-    for (COLORREF color : colors) {
+    for (COLORREF color : AnnotationColors) {
         AnnotationToolbarItem item{{}, ToolType::None, Action::Color, nullptr, 0, color};
         item.selected = engine.GetColor() == color;
         items.push_back(item);

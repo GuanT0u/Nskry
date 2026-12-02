@@ -15,6 +15,9 @@ endif()
 
 # Internal static implementation targets, not installed-plugin dependencies.
 # Compile shared layout/process code once; consumers do not list private .cpp files.
+add_library(nskry_ocr_arbitration STATIC src/ocr_arbitration.cpp)
+target_include_directories(nskry_ocr_arbitration PUBLIC src)
+target_compile_definitions(nskry_ocr_arbitration PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
 add_library(nskry_ocr_layout STATIC src/ocr_layout.cpp)
 target_include_directories(nskry_ocr_layout PUBLIC src)
 target_compile_definitions(nskry_ocr_layout PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
@@ -22,6 +25,7 @@ add_library(nskry_ocr_process STATIC src/model/ocr_process.cpp)
 target_include_directories(nskry_ocr_process PUBLIC src/model)
 target_link_libraries(nskry_ocr_process PUBLIC nskry_ocr_wire gdi32)
 if(MSVC)
+    target_compile_options(nskry_ocr_arbitration PRIVATE /utf-8)
     target_compile_options(nskry_ocr_layout PRIVATE /utf-8)
     target_compile_options(nskry_ocr_process PRIVATE /utf-8)
 endif()

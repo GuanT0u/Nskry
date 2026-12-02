@@ -3,14 +3,11 @@
 #include <string>
 #include <vector>
 #include "core/input_settings.h"
+#include "core/plugin_actions.h"
 
 namespace nskry {
 
 enum class PluginLoadPolicy { OnDemand, Startup };
-
-struct PluginIconPoint { float x, y; };
-using PluginToolbarIcon = std::vector<std::vector<PluginIconPoint>>;
-inline constexpr size_t kMaxPluginIconStrokePoints = 16;
 
 /// Metadata that is safe to read before loading a third-party DLL.
 struct PluginManifest {

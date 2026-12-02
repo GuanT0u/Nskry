@@ -916,43 +916,14 @@ void PinWindow::OnLButtonDown(int x, int y) {
             if (item.action == AnnotationAction::Copy) { ExportEditedBitmap(false); return; }
             if (item.action == AnnotationAction::Save) { ExportEditedBitmap(true); return; }
 
-            if (item.action == AnnotationAction::Width) { // Width
-                m_annotationEngine.SetStrokeWidth(item.widthVal);
-                m_annotationEngine.SetFontSize(item.widthVal == 2 ? 14 : (item.widthVal == 4 ? 18 : 26));
-                RECT rc{}; ::GetClientRect(m_hwnd, &rc);
-                BuildPinToolbar(rc.right, rc.bottom);
-                ::InvalidateRect(m_hwnd, nullptr, FALSE);
-                return;
-            }
-
-            if (item.action == AnnotationAction::Color) { // Color
-                m_annotationEngine.SetColor(item.color);
-                RECT rc{}; ::GetClientRect(m_hwnd, &rc);
-                BuildPinToolbar(rc.right, rc.bottom);
-                ::InvalidateRect(m_hwnd, nullptr, FALSE);
-                return;
-            }
-
             if (item.action == AnnotationAction::MosaicStrength) {
                 m_mosaicSlider.Focus();
                 return;
             }
 
-            if (item.action == AnnotationAction::ToggleShapes) {
-                ToggleShapeTool(m_annotationEngine);
-                RECT rc{}; ::GetClientRect(m_hwnd, &rc);
-                BuildPinToolbar(rc.right, rc.bottom);
-                ::InvalidateRect(m_hwnd, nullptr, FALSE);
-                return;
-            }
-
-            if (item.tool != ToolType::None) {
-                if (item.action != AnnotationAction::ChooseShape && m_annotationEngine.GetTool() == item.tool) {
-                    m_annotationEngine.SetTool(ToolType::None);
-                } else {
-                    m_annotationEngine.SetTool(item.tool);
-                }
-                RECT rc{}; ::GetClientRect(m_hwnd, &rc);
+            if (item.ApplySetting(m_annotationEngine)) {
+                RECT rc{};
+                ::GetClientRect(m_hwnd, &rc);
                 BuildPinToolbar(rc.right, rc.bottom);
                 ::InvalidateRect(m_hwnd, nullptr, FALSE);
                 return;

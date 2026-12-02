@@ -2,6 +2,7 @@
 #include "sdk/nskry_ocr_layout.h"
 #include "nskry_ui_preferences.h"
 
+#include "core/plugin_actions.h"
 #include "core/plugin_registry.h"
 #include "sdk/nskry_plugin.h"
 #include "sdk/nskry_capture.h"
@@ -40,17 +41,6 @@ struct PluginEntry {
         std::wstring pluginId, message;
         Status status = Status::Unconfirmed;
     } inputReport;
-};
-
-struct PluginToolbarAction {
-    std::wstring id;
-    std::wstring label;
-    std::wstring actionId;
-    PluginToolbarIcon icon;
-};
-struct PluginImageAction {
-    std::wstring id;
-    std::wstring label;
 };
 
 /// Runtime-only plugin service. Installation metadata and enablement belong to

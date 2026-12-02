@@ -167,11 +167,45 @@ private:
 };
 
 struct SelectionWindowTestAccess {
+    static bool VerifyResultOwnership() {
+        static_assert(!std::is_copy_constructible_v<SelectionResult>);
+        static_assert(!std::is_copy_assignable_v<SelectionResult>);
+        for (const auto action : {SelectionAction::Pin, SelectionAction::PiP, SelectionAction::Copy}) {
+            const auto failed = [action](const char* reason) {
+                std::cerr << "selection action " << int(action) << ": " << reason << '\n';
+                return false;
+            };
+            SelectionResult received;
+            SelectionWindow window([&](SelectionAction, SelectionResult result) { received = std::move(result); });
+            window.m_finalRect = {30, 40, 150, 120};
+            window.m_annotationEngine.CommitText({2, 3}, {}, L"Editable");
+            window.FinishWithAction(action);
+            if (received.crop.width != 120 || received.crop.height != 80 ||
+                bool(received.bitmap) != (action != SelectionAction::PiP)) return failed("unexpected crop or bitmap");
+            if (action == SelectionAction::Copy) {
+                if (!received.annotationEngine.IsEmpty()) return failed("copy retained editable annotations");
+            } else {
+                const auto text = received.annotationEngine.SelectTextAt({4, 5}, 2);
+                if (!text || text->text != L"Editable" || !received.annotationEngine.Undo()) return failed("lost editable text or undo history");
+            }
+            if (const HBITMAP handle = received.bitmap.get()) {
+                BITMAP description{};
+                {
+                    SelectionResult owner = std::move(received);
+                    if (received.bitmap || !::GetObjectW(owner.bitmap.get(), sizeof(description), &description))
+                        return failed("move did not transfer a live bitmap");
+                }
+                if (::GetObjectW(handle, sizeof(description), &description))
+                    return failed("bitmap remained live after owner destruction");
+            }
+        }
+        return true;
+    }
+
     static bool VerifyCancelIcon() {
         bool cancelled = false;
         SelectionWindow window([&](SelectionAction action, SelectionResult result) {
             cancelled = action == SelectionAction::Cancel && !result.bitmap;
-            if (result.bitmap) ::DeleteObject(result.bitmap);
         });
         window.m_windows.clear();
         window.OnLButtonDown(30, 40);
@@ -266,6 +300,13 @@ struct SelectionWindowTestAccess {
         window.ActivateToolbarItem(*shapes());
         settings.SetUserSettings(original);
         if (window.m_annotationEngine.GetTool() != ToolType::Ellipse) return false;
+        const auto wide = std::find_if(items.begin(), items.end(), [](const auto& item) {
+            return item.type == ItemType::WidthChoice && item.widthVal == 8;
+        });
+        if (wide == items.end()) return false;
+        window.ActivateToolbarItem(*wide);
+        if (window.m_annotationEngine.GetStrokeWidth() != 8 || window.m_annotationEngine.GetFontSize() != 26)
+            return false;
         const auto mosaic = std::find_if(items.begin(), items.end(), [](const auto& item) {
             return item.type == ItemType::ToolToggle && item.tool == ToolType::Mosaic;
         });
@@ -277,7 +318,7 @@ struct SelectionWindowTestAccess {
             return false;
         ::SendMessageW(slider, TBM_SETPOS, TRUE, 37);
         ::SendMessageW(window.m_hwnd, WM_HSCROLL, TB_THUMBPOSITION, reinterpret_cast<LPARAM>(slider));
-        return window.m_annotationEngine.GetMosaicBlockSize() == 37 && window.m_annotationEngine.GetStrokeWidth() == 3;
+        return window.m_annotationEngine.GetMosaicBlockSize() == 37 && window.m_annotationEngine.GetStrokeWidth() == 8;
     }
 
     static bool VerifyOverflow() {
@@ -287,7 +328,6 @@ struct SelectionWindowTestAccess {
         bool copied = false;
         SelectionWindow window([&](SelectionAction action, SelectionResult result) {
             copied = action == SelectionAction::Copy;
-            if (result.bitmap) DeleteObject(result.bitmap);
         }, std::move(plugins));
         window.m_windows.clear();
         window.OnLButtonDown(30, 40);
@@ -339,7 +379,6 @@ struct SelectionWindowTestAccess {
         {
             SelectionWindow window([&](SelectionAction action,SelectionResult result){
                 direct=action==SelectionAction::Plugin && result.pluginId==L"org.test" && result.bitmapWidth==60 && result.bitmapHeight==60;
-                if(result.bitmap)DeleteObject(result.bitmap);
             },{},SelectionAction::Plugin,L"org.test");
             window.m_windows.clear();window.OnLButtonDown(30,40);window.OnLButtonUp(90,100);
         }
@@ -349,7 +388,6 @@ struct SelectionWindowTestAccess {
             SelectionWindow actionWindow([&](SelectionAction action, SelectionResult result) {
                 extra = action == SelectionAction::Plugin && result.pluginId == L"org.test" &&
                         result.pluginActionId == L"gif";
-                if (result.bitmap) DeleteObject(result.bitmap);
             }, {{L"org.test", L"GIF", L"gif"}});
             actionWindow.m_windows.clear();
             actionWindow.OnLButtonDown(30, 40); actionWindow.OnLButtonUp(130, 140);
@@ -629,6 +667,8 @@ int wmain(int argc, wchar_t** argv) {
     oldLocal.resize(oldLength);
     if(!SetEnvironmentVariableW(L"LOCALAPPDATA", testDirectory.c_str()))return 1;
     // Establish isolation before any UI helper can initialize the settings singleton.
+    ok &= Expect(SelectionWindowTestAccess::VerifyResultOwnership(),
+                 "selection hands off only the bitmap or editable history needed by the destination");
     ok &= Expect(SelectionWindowTestAccess::VerifyDoubleClickText(),
                  "double-click opens the original text and commits changes into the same object");
     {
