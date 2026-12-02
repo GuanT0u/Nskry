@@ -1,5 +1,6 @@
 """One bounded offline translation task; packaged separately from model conversion tools."""
 import json
+import os
 import sys
 from pathlib import Path
 import ctypes
@@ -225,6 +226,9 @@ def main():
     if len(sys.argv) != 5:
         return 2
     root, direction, source, destination = sys.argv[1:]
+    # CTranslate2 imports NumPy's OpenBLAS even for this CPU translation path.
+    # Bound its import-time scratch pools in the dedicated worker process.
+    os.environ["OPENBLAS_NUM_THREADS"] = "1"
     try:
         source = Path(source)
         if source.stat().st_size > 128000:

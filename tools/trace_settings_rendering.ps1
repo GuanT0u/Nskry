@@ -8,13 +8,14 @@ param(
     [switch]$Short,
     [ValidateRange(15, 3600)][int]$IdleSeconds,
     [ValidateSet('Focused', 'Unfocused', 'Minimized')][string]$IdleState = 'Focused',
-    [switch]$IdlePower
+    [switch]$IdlePower,
+    [switch]$IdleAfterClose
 )
 
 $ErrorActionPreference = 'Stop'
 $exe = (Resolve-Path -LiteralPath $Executable).Path
 $out = [IO.Path]::GetFullPath($OutputDirectory)
-if ($IdlePower -and !$IdleSeconds) { throw '-IdlePower requires an idle comparison.' }
+if (($IdlePower -or $IdleAfterClose) -and !$IdleSeconds) { throw '-IdlePower and -IdleAfterClose require an idle comparison.' }
 if ($Short -and $IdleSeconds) { throw 'Choose either -Short or an idle comparison.' }
 if (Test-Path -LiteralPath $out) { throw 'Use a new output directory.' }
 if (Get-Process Nskry,Nskry.Settings -ErrorAction SilentlyContinue |
@@ -38,7 +39,7 @@ if ($LASTEXITCODE -ne 0) { throw "WPR could not start. See $out/start.log." }
 try {
     $workload = if ($IdleSeconds) { @{
         BaselineSeconds = $IdleSeconds; LongSessionSeconds = $IdleSeconds
-        LongSessionWorkload = 'Idle'; IdleComparisonState = $IdleState
+        LongSessionWorkload = 'Idle'; IdleComparisonState = $IdleState; IdleAfterClose = $IdleAfterClose
     } } elseif ($Short) { @{ BaselineSeconds = 5 } }
     else { @{ BaselineSeconds = 5; LongSessionSeconds = 120; LongSessionWorkload = 'Mixed'; GpuCounters = $true } }
     & (Join-Path $PSScriptRoot 'measure_settings_resources.ps1') -Executable $exe -BuildCommit $BuildCommit `

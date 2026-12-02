@@ -86,6 +86,8 @@ $presentMon = "build/ui-architecture/phase8-render-admin-confirmed/PresentMon-2.
 
 同一 ETL 去掉 PID 过滤后，PresentMon 导出 4,357 行，其中 2,694 行属于 xperf 调度表中的 DWM PID 36584。另三个 PID 分属 ChatGPT、Wallpaper Engine 和 Discord。Settings PID 41112 仍为零行。DWM 输出有显示时间，但首条包含 Settings 的 `PROCESS_ATTRIBUTION` 没有输出帧的唯一关联键。邻近两个 DWM Present 的开始时点分别落在该归属事件之前和之后，采用时间邻近匹配会得到不同结果。181.19 ms 继续保留为合成观测。物理显示首帧需在同一轮用可与请求对时的外部屏幕采样确认。重放数据位于 `phase8-render-admin-short/presents-all-relative.csv`。
 
+按同一个 DWM 线程的帧调度区间重放，首个 Settings 合成归属紧跟帧周期 **12481379** 的结束事件，二者只差 22 μs。该周期的 `SCHEDULE_PRESENT` 区间内只有一条带显示时间的成功 Present，其显示估计为开窗后 **185.53 ms**。这条关联依赖 DWM 线程和调度区间。确认这帧包含可识别的 Settings 像素仍需同轮画面证据。运行 `python -B tools/analyze_settings_first_composition.py build/ui-architecture/phase8-render-admin-short` 可重现。
+
 ## 等长空闲窗口试跑
 
 同一隔离 Core 的仅 Core 窗口为 45.030 秒，Settings 最小化窗口为 45.014 秒。`CPU.Light` 追踪全长 105.865 秒，运行正常退出，事件与缓冲区均零丢失。解析器要求同一 PID/TID 依次观察到切出时为 Waiting、`ReadyThread/Unwait`、随后上 CPU，并合并同一次等待内的重复就绪通知。跨窗口边界未闭合的序列排除。
@@ -125,3 +127,17 @@ $r = 'build/ui-architecture/phase8-idle-minimized-power-120'
 xperf -i "$r/settings.etl" -o "$r/power-events.csv" -a dumper -add_fieldnames `
     -provider '{DDCC3826-A68A-4E0D-BCFD-9C06C27C6948}' '{59819D0A-ADAF-46B2-8D7C-990BC39C7C15}'
 ```
+
+## 关窗前后的 180 秒对照
+
+在修复版 Core 与原 Settings 二进制上，加 `-IdleAfterClose` 采集仅 Core、最小化 Settings、关窗后仅 Core 三个各 180 秒的窗口。Settings 正常退出，ETL 全长 556.57 秒，零丢失。每个窗口保留两个完整的约 60 秒 E3 记录，避免把开窗和关窗活动计入空闲段。下表保留事件字段原值。
+
+三个窗口的 Core 已验证唤醒分别为 0、4、46 次。关窗后 44 次集中在同一个等待工作队列的 Core 线程，由同一外部 PID 令其就绪。最小化 Settings 记录 22,874 次（127.07 次/秒），第三次复现了此前的频率。
+
+| 窗口 | Core `CpuEnergy` | Settings `CpuEnergy` | CPU package `EmiEnergy` |
+|---|---|---|---|
+| 开窗前 | 1、无记录 | 无记录 | 1,539,771、1,398,953 |
+| Settings 最小化 | 无记录、6 | 504、515 | 1,697,906、1,849,240 |
+| 关窗后 | 2、5 | 无记录 | 1,594,225、1,678,083 |
+
+两个最小化桶的 Settings `GpuEnergy` 均为 0。最小化时 CPU package 均值比前后两段基线的合并均值高 14.2%，开窗前与关窗后的基线均值本身也相差 11.4%。该相对差值包含整台机器在 CPU package 上的活动，仍需多轮交替对照才能估计 Settings 引起的长时增量。原始目录为 `build/ui-architecture/phase8-idle-bracket-180`。运行 `python -B tools/analyze_settings_idle.py build/ui-architecture/phase8-idle-bracket-180 --energy-only` 可导出窗口内的 E3 记录。

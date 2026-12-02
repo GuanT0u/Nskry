@@ -16,6 +16,7 @@ param(
     [ValidateRange(0, 3600)][int]$LongSessionSeconds = 0,
     [ValidateSet('Mixed', 'Idle', 'Navigation', 'Save')][string]$LongSessionWorkload = 'Mixed',
     [ValidateSet('Focused', 'Unfocused', 'Minimized')][string]$IdleComparisonState,
+    [switch]$IdleAfterClose,
     [switch]$GpuCounters,
     [switch]$FixtureOpenCommand,
     [ValidateSet('Win32', 'WinUI', 'Win32-WinUI-Win32-WinUI')][string]$BatchOrder = 'Win32-WinUI-Win32-WinUI',
@@ -37,6 +38,7 @@ if ($LongSessionSeconds -and ($BatchOrder -ne 'WinUI' -or $FourPageLoops -or $Fi
     throw 'Long sessions require -BatchOrder WinUI -FourPageLoops 0.'
 }
 if ($GpuCounters -and !$LongSessionSeconds) { throw 'GPU counter sampling requires a long session.' }
+if ($IdleAfterClose -and !$IdleComparisonState) { throw '-IdleAfterClose requires -IdleComparisonState.' }
 if ($IdleComparisonState -and ($LongSessionWorkload -ne 'Idle' -or !$LongSessionSeconds -or
         $BaselineSeconds -ne $LongSessionSeconds)) {
     throw 'Idle comparison requires equally long Core-only and Settings idle windows.'
@@ -75,6 +77,7 @@ $os = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
     LongSessionSeconds = $LongSessionSeconds
     LongSessionWorkload = $LongSessionWorkload
     IdleComparisonState = $IdleComparisonState
+    IdleAfterClose = [bool]$IdleAfterClose
     GpuCounters = [bool]$GpuCounters
     CloseSampleSeconds = $CloseSampleSeconds
     OpenVia = if ($FixtureOpenCommand) { 'core.settings command in disposable fixture' } else { 'tray' }
@@ -550,6 +553,20 @@ function Measure-LongSession($View, $Collector, $Context, [string]$ProfilePath) 
     }
 }
 
+function Measure-CoreIdle($Collector, $Context, [string]$Stage) {
+    $startUtc = [DateTime]::UtcNow.ToString('o')
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    $step = if ($IdleComparisonState) { 5 } else { 1 }
+    $lastSecond = if ($IdleComparisonState) { $BaselineSeconds - 1 } else { $BaselineSeconds }
+    for ($second = 0; $second -le $lastSecond; $second += $step) {
+        Save-Point $Collector $Context $Stage ($second * 1000) $clock
+    }
+    if ($IdleComparisonState) {
+        Wait-Until $clock ($BaselineSeconds * 1000)
+        Write-IdleWindow $Context 0 $Stage $startUtc
+    }
+}
+
 function Measure-Batch([string]$Mode, [int]$Batch, [bool]$NavigationOnly) {
     $core = $null
     $main = [IntPtr]::Zero
@@ -565,17 +582,7 @@ function Measure-Batch([string]$Mode, [int]$Batch, [bool]$NavigationOnly) {
         Write-ProgressLine "batch $Batch $Mode Core PID $($core.Id)"
         Start-Sleep -Seconds 3
         if (!$NavigationOnly) {
-            $baselineStartUtc = [DateTime]::UtcNow.ToString('o')
-            $baseline = [Diagnostics.Stopwatch]::StartNew()
-            $step = if ($IdleComparisonState) { 5 } else { 1 }
-            $lastSecond = if ($IdleComparisonState) { $BaselineSeconds - 1 } else { $BaselineSeconds }
-            for ($second = 0; $second -le $lastSecond; $second += $step) {
-                Save-Point $collector $context 'idle_baseline' ($second * 1000) $baseline
-            }
-            if ($IdleComparisonState) {
-                Wait-Until $baseline ($BaselineSeconds * 1000)
-                Write-IdleWindow $context 0 'idle_baseline' $baselineStartUtc
-            }
+            Measure-CoreIdle $collector $context 'idle_baseline'
         }
         for ($round = 1; $round -le $(if ($NavigationOnly -or $LongSessionSeconds) { 1 } else { $RoundsPerBatch }); $round++) {
             $context.Round = $round
@@ -629,6 +636,10 @@ function Measure-Batch([string]$Mode, [int]$Batch, [bool]$NavigationOnly) {
             Write-Rows $closure 'rounds.csv'
             Write-ProgressLine "batch $Batch $Mode round $round $($closure.Outcome) $($closure.CloseMs) ms"
             if ($closure.Outcome -eq 'window_timeout') { throw 'Win32 Settings did not close; inspect the saved observations.' }
+            if ($IdleAfterClose) {
+                if ($closure.Outcome -ne 'normal_exit') { throw 'The final Core-only window requires a normal Settings exit.' }
+                Measure-CoreIdle $collector $context 'idle_after_close'
+            }
         }
     } finally { if ($core) { Stop-Core $core $main } }
 }

@@ -1,7 +1,9 @@
 """No model, download or third-party inference dependency; Windows DPAPI only."""
 import importlib.util
+import os
 from pathlib import Path
 import sys
+from tempfile import TemporaryDirectory
 import types
 import unittest
 from unittest.mock import patch
@@ -97,6 +99,22 @@ class PolicyTests(unittest.TestCase):
         self.assertEqual(worker.crypt(encrypted, decrypt=True), raw)
         with self.assertRaises(OSError):
             worker.crypt(b"not a DPAPI payload", decrypt=True)
+
+    def test_worker_caps_openblas_before_translation(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "input.bin"
+            source.write_bytes(worker.crypt(b"TEST 42"))
+            destination = root / "reply.bin"
+
+            def translate(*args):
+                self.assertEqual(os.environ["OPENBLAS_NUM_THREADS"], "1")
+                return "result"
+
+            with patch.dict(os.environ, {"OPENBLAS_NUM_THREADS": "16"}), \
+                    patch.object(sys, "argv", ["worker", directory, "en-zh", str(source), str(destination)]), \
+                    patch.object(worker, "translate", side_effect=translate):
+                self.assertEqual(worker.main(), 0)
 
     def test_invalid_input_rejected_before_loading_model(self):
         for direction, text in [("bad", "Hello"), ("en-zh", " "), ("en-zh", "a\0b"),

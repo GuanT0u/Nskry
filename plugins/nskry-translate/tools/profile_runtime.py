@@ -4,18 +4,22 @@ Profiles the prepared development interpreter, not PyInstaller boot time. Each
 round is a fresh process. Nothing here is imported by the shipping plugin.
 """
 import argparse
+import builtins
 import ctypes
 from ctypes import wintypes
 import hashlib
 import importlib.util
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
 import time
+from unittest.mock import patch
 
 TEXT = {"en-zh": "Save the screenshot to the clipboard.",
         "zh-en": "将截图保存到剪贴板。"}
+LOADING_VARIANTS = ("baseline", "system-malloc", "without-mkl", "numpy-one-thread")
 
 
 def memory():
@@ -45,10 +49,36 @@ def memory():
             "system_commit_available": (system.commit_limit - system.commit_total) * system.page_size}
 
 
-def child(root, direction, intra_threads):
+def child(root, direction, intra_threads, loading):
+    if loading == "system-malloc":
+        os.environ["MKL_DISABLE_FAST_MM"] = "1"
+    if loading == "without-mkl":
+        os.environ["CT2_USE_MKL"] = "0"
+    if loading == "numpy-one-thread":
+        os.environ["OPENBLAS_NUM_THREADS"] = "1"
     started = time.perf_counter()
     stages = {"entry": memory()}
-    import ctranslate2
+    native_loader = ctypes.CDLL
+    import_module = builtins.__import__
+
+    def load_module(name, *args, **kwargs):
+        module = import_module(name, *args, **kwargs)
+        if name in {"ctranslate2._ext", "ctranslate2.extensions", "numpy"} and name not in stages:
+            stages[name] = memory()
+        return module
+
+    def load_native(path, *args, **kwargs):
+        name = Path(path).name.lower() if isinstance(path, (str, Path)) else ""
+        library = native_loader(path, *args, **kwargs)
+        if name in {"ctranslate2.dll", "cudnn64_9.dll", "libiomp5md.dll"}:
+            stages[name] = memory()
+        return library
+
+    if loading:
+        with patch.object(ctypes, "CDLL", load_native), patch.object(builtins, "__import__", load_module):
+            import ctranslate2
+    else:
+        import ctranslate2
     stages["ctranslate2"] = memory()
     import sentencepiece
     stages["imports"] = memory()
@@ -121,32 +151,45 @@ def main():
     parser.add_argument("--language-root", required=True, type=Path)
     parser.add_argument("--output", type=Path)
     parser.add_argument("--rounds", type=int, default=5)
-    parser.add_argument("--compare-intra-threads", action="store_true")
+    comparison = parser.add_mutually_exclusive_group()
+    comparison.add_argument("--compare-intra-threads", action="store_true")
+    comparison.add_argument("--compare-loading", action="store_true")
     parser.add_argument("--child", choices=list(TEXT), help=argparse.SUPPRESS)
     parser.add_argument("--intra-threads", type=int, choices=(1,), help=argparse.SUPPRESS)
+    parser.add_argument("--loading", choices=LOADING_VARIANTS,
+                        help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.child:
-        child(args.language_root.resolve(), args.child, args.intra_threads)
+        child(args.language_root.resolve(), args.child, args.intra_threads, args.loading)
         return
     if not args.runtime_python or not args.output or not 1 <= args.rounds <= 20:
         parser.error("Supply runtime-python, a new output file and rounds within 1..20")
     records = []
     for round_ in range(args.rounds):
         for direction in TEXT:
-            variants = [None, 1] if args.compare_intra_threads else [None]
-            if round_ % 2:
-                variants.reverse()
-            for threads in variants:
+            if args.compare_loading:
+                offset = round_ % len(LOADING_VARIANTS)
+                variants = LOADING_VARIANTS[offset:] + LOADING_VARIANTS[:offset]
+            else:
+                variants = [None, 1] if args.compare_intra_threads else [None]
+                if round_ % 2:
+                    variants.reverse()
+            for variant in variants:
                 command = [str(args.runtime_python.resolve()), str(Path(__file__).resolve()),
                            "--language-root", str(args.language_root.resolve()), "--child", direction]
-                if threads is not None:
-                    command += ["--intra-threads", str(threads)]
+                if args.compare_loading:
+                    command += ["--loading", variant]
+                elif variant is not None:
+                    command += ["--intra-threads", str(variant)]
                 start = time.perf_counter()
                 result = subprocess.run(command, capture_output=True, text=True, timeout=60)
                 elapsed = (time.perf_counter()-start)*1000
                 row = json.loads(result.stdout) if result.returncode == 0 else {
                     "direction": direction, "exit_code": result.returncode, "stderr": result.stderr}
-                row.update(round=round_, intra_threads_override=threads, process_wall_ms=elapsed)
+                row.update(round=round_, intra_threads_override=None if args.compare_loading else variant,
+                           process_wall_ms=elapsed)
+                if args.compare_loading:
+                    row["loading"] = variant
                 records.append(row)
     with args.output.open("x", encoding="utf-8") as file:
         json.dump({"scope": "development interpreter; fixed public text; fresh process each round",

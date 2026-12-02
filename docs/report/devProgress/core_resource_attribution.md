@@ -55,3 +55,5 @@
 以原版 Release 夹具重新链接改过的一个对象文件，沿用相同的 Settings 二进制和惰性插件目录。输入设置与 IPC 隔离测试通过。候选夹具五次开窗、切四页并正常关闭，关闭后 30 秒均无 Settings 或归属子进程。Core 本轮初始 188 个句柄，五轮各回到 190。私有提交从首开前的 2.67 MiB 变为各轮 2.55–3.19 MiB。原版两批的基线是其他进程，句柄和提交判定均使用各自的冷态样本。剩余两个句柄和提交变化仍需归因，严格恢复尚未达到。原始样本在 `build/ui-architecture/phase4-binary-acl-rounds`。
 
 随后对候选单独重复 CDB 断点轮。首开到关闭后 30 秒均未命中两个创建断点。旁路句柄快照从 182 到 184，只新增一个当前用户的 `Software\Microsoft\Windows NT\CurrentVersion` 注册表键和一个类型不可读的句柄。首开前与关闭后均有 5 个线程，Core 私有提交减少 20 KiB，地址空间快照中已提交的 `MEM_PRIVATE` 合计减少 24 KiB。这一轮采用单次常规页开关，四页切换轮里的周期性提交变化仍缺分配栈。原始快照在 `build/ui-architecture/phase4-binary-acl-breakpoints`。
+
+用 `!htrace -diff` 复测，关闭后仍只有两个新增句柄。CDB 确认它们都由 Core 的同一线程打开，其中一个是上述注册表键，另一个无法复制（错误 50）。该工具在本机没有返回两条记录的栈帧。随后在另一轮直接拦截 `NtOpenKey`，捕获了 `CreateProcessW → BasepQueryAppCompat → CompatCachepUserPermLayerExists → NtOpenKey` 对同一路径的访问。此轮关闭后也为 184 个句柄，私有提交较开窗前低 4 KiB。由此将已命名句柄定位到 Windows 创建子进程时的应用兼容性检查。另一个句柄和四页切换后的提交波动仍待归因。原始记录位于 `phase4-binary-acl-htrace` 与 `phase4-binary-acl-registry-stack`。 [CDB 句柄跟踪命令](https://learn.microsoft.com/en-us/windows-hardware/drivers/debuggercmds/-htrace)
