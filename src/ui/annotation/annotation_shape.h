@@ -183,6 +183,8 @@ public:
     }
 
     bool HitTest(POINT point, int tolerance) const override {
+        if (!AnnotationShape::HitTest(point, tolerance + (filled ? 1 : (strokeWidth + 1) / 2 + 1)))
+            return false;
         const auto bounds = Bounds();
         const INT x = point.x, y = point.y;
         Gdiplus::GraphicsPath path;
@@ -210,6 +212,8 @@ public:
         : SegmentAnnotation(start, end), color(col), strokeWidth(width) {}
 
     bool HitTest(POINT point, int tolerance) const override {
+        if (!AnnotationShape::HitTest(point, tolerance + (std::max)(6, 2 * strokeWidth) + 1))
+            return false;
         const auto geometry = Outline();
         if (!geometry.valid) return false;
         if (NearAnnotationSegment(point, startPt, geometry.shaftEnd, tolerance + (strokeWidth + 1) / 2))
@@ -433,17 +437,41 @@ public:
 
         Gdiplus::Font font(L"Segoe UI", static_cast<Gdiplus::REAL>(fontSize), Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
         Gdiplus::SolidBrush brush(Gdiplus::Color(255, GetRValue(color), GetGValue(color), GetBValue(color)));
-
-        // Subtle shadow for legibility
+        const auto state = g.Save();
+        g.TranslateTransform(Gdiplus::REAL(pt.x), Gdiplus::REAL(pt.y));
+        g.ScaleTransform(Gdiplus::REAL(m_scaleX), Gdiplus::REAL(m_scaleY));
         Gdiplus::SolidBrush shadowBrush(Gdiplus::Color(160, 0, 0, 0));
-        Gdiplus::PointF shadowPt(static_cast<Gdiplus::REAL>(pt.x + 1), static_cast<Gdiplus::REAL>(pt.y + 1));
+        Gdiplus::PointF shadowPt(1, 1);
         g.DrawString(text.c_str(), -1, &font, shadowPt, &shadowBrush);
-
-        Gdiplus::PointF origin(static_cast<Gdiplus::REAL>(pt.x), static_cast<Gdiplus::REAL>(pt.y));
+        Gdiplus::PointF origin(0, 0);
         g.DrawString(text.c_str(), -1, &font, origin, &brush);
+        g.Restore(state);
     }
 
     RECT Bounds() const override {
+        const auto extent = NaturalExtent();
+        return {pt.x, pt.y, pt.x + (std::max)(4L, std::lround(extent.cx * m_scaleX)),
+                pt.y + (std::max)(4L, std::lround(extent.cy * m_scaleY))};
+    }
+
+    void SetBoundsFrom(const AnnotationShape& before, RECT bounds) override {
+        const auto& original = static_cast<const TextShape&>(before);
+        const auto old = original.Bounds();
+        const auto extent = NaturalExtent();
+        pt = {bounds.left, bounds.top};
+        m_scaleX = bounds.right - bounds.left == old.right - old.left
+            ? original.m_scaleX : double(bounds.right - bounds.left) / extent.cx;
+        m_scaleY = bounds.bottom - bounds.top == old.bottom - old.top
+            ? original.m_scaleY : double(bounds.bottom - bounds.top) / extent.cy;
+    }
+    void SetText(std::wstring value) { text = std::move(value); m_extent = {}; }
+
+    std::unique_ptr<AnnotationShape> Clone() const override {
+        return std::make_unique<TextShape>(*this);
+    }
+
+private:
+    SIZE NaturalExtent() const {
         if (!m_extent.cx || !m_extent.cy) {
             SIZE extent{fontSize, fontSize + 4};
             if (HDC dc = ::GetDC(nullptr)) {
@@ -460,37 +488,11 @@ public:
             }
             m_extent = extent;
         }
-        return {pt.x, pt.y, pt.x + m_extent.cx, pt.y + m_extent.cy};
-    }
-    void SetBoundsFrom(const AnnotationShape&, RECT bounds) override { pt = {bounds.left, bounds.top}; }
-
-    void EditFrom(const AnnotationShape& before, int handle, POINT delta) override {
-        const auto& original = static_cast<const TextShape&>(before);
-        pt = original.pt;
-        if (handle < 0) {
-            pt.x += delta.x;
-            pt.y += delta.y;
-            return;
-        }
-        const auto old = original.Bounds();
-        const double horizontal = double(handle & 1 ? delta.x : -delta.x) / (old.right - old.left);
-        const double vertical = double(handle & 2 ? delta.y : -delta.y) / (old.bottom - old.top);
-        const double adjustment = std::abs(horizontal) > std::abs(vertical) ? horizontal : vertical;
-        const int next = int(std::round(std::clamp(original.fontSize * (1.0 + adjustment), 8.0, 256.0)));
-        if (fontSize != next) m_extent = {};
-        fontSize = next;
-        const auto scaled = Bounds();
-        if (!(handle & 1)) pt.x = old.right - (scaled.right - scaled.left);
-        if (!(handle & 2)) pt.y = old.bottom - (scaled.bottom - scaled.top);
-    }
-    void SetText(std::wstring value) { text = std::move(value); m_extent = {}; }
-
-    std::unique_ptr<AnnotationShape> Clone() const override {
-        return std::make_unique<TextShape>(*this);
+        return m_extent;
     }
 
-private:
     mutable SIZE m_extent{};
+    double m_scaleX = 1.0, m_scaleY = 1.0;
 };
 
 } // namespace nskry

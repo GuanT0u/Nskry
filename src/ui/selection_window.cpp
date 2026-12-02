@@ -200,7 +200,18 @@ LRESULT SelectionWindow::HandleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
         FinishWithAction(SelectionAction::Cancel);
         return 0;
 
+    case WM_KEYUP: case WM_SYSKEYUP:
+        if (m_state == State::Annotating && HandleShapeConstraintKey(m_annotationEngine, UINT(wp), false)) {
+            ::InvalidateRect(hwnd, nullptr, FALSE);
+            return 0;
+        }
+        break;
+
     case WM_KEYDOWN:case WM_SYSKEYDOWN:
+        if (m_state == State::Annotating && HandleShapeConstraintKey(m_annotationEngine, UINT(wp), true)) {
+            ::InvalidateRect(hwnd, nullptr, FALSE);
+            return 0;
+        }
         if (Shortcut(L"core.cancel",UINT(wp))) {
             if (m_annotationEngine.GetTool() != ToolType::None) {
                 CommitTextEdit();
@@ -239,11 +250,20 @@ LRESULT SelectionWindow::HandleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
         break;
 
     case WM_SETCURSOR:
+        if (reinterpret_cast<HWND>(wp) != hwnd) break;
         if (m_state == State::Selected || m_state == State::Adjusting || m_state == State::Annotating) {
             POINT pt;
             ::GetCursorPos(&pt);
             ::ScreenToClient(hwnd, &pt);
             HitZone zone = (m_state == State::Adjusting) ? m_activeZone : HitTest(pt.x, pt.y);
+            if (m_state == State::Annotating || (m_state == State::Selected && zone != HitZone::Toolbar)) {
+                const POINT local{pt.x - m_finalRect.left, pt.y - m_finalRect.top};
+                if (const auto cursor = m_annotationEngine.PointerCursor(local, ::MulDiv(5, m_toolbarDpi, 96),
+                                                                        ::GetKeyState(VK_MENU) < 0, zone == HitZone::Inside)) {
+                    ::SetCursor(cursor);
+                    return TRUE;
+                }
+            }
             UpdateCursor(zone);
             return TRUE;
         }
@@ -308,11 +328,6 @@ SelectionWindow::HitZone SelectionWindow::HitTest(int x, int y) {
 }
 
 void SelectionWindow::UpdateCursor(HitZone zone) {
-    if (m_state == State::Annotating || (m_annotationEngine.GetTool() != ToolType::None && zone == HitZone::Inside)) {
-        ::SetCursor(::LoadCursorW(nullptr, MAKEINTRESOURCEW(32515))); // IDC_CROSS
-        return;
-    }
-
     if(zone==HitZone::Inside){::SetCursor(InteractionCursor(1));return;}
     if(zone==HitZone::None){::SetCursor(InteractionCursor(0));return;}
     LPCWSTR id = MAKEINTRESOURCEW(32515);
@@ -439,7 +454,8 @@ void SelectionWindow::OnMouseMove(int x, int y) {
     }
     else if (m_state == State::Annotating) {
         POINT localPt{ x - m_finalRect.left, y - m_finalRect.top };
-        m_annotationEngine.OnMouseMove(localPt);
+        m_annotationEngine.OnMouseMove(localPt, ShapeConstraintHeld());
+        if (const auto cursor = m_annotationEngine.PointerCursor(localPt, 0)) ::SetCursor(cursor);
         ::InvalidateRect(m_hwnd, nullptr, FALSE);
     }
 }
@@ -473,6 +489,7 @@ void SelectionWindow::OnLButtonDown(int x, int y) {
         if (m_annotationEngine.BeginPointerEdit(localPt, ::MulDiv(5, m_toolbarDpi, 96), ::GetKeyState(VK_MENU) < 0)) {
             m_state = State::Annotating;
             ::SetCapture(m_hwnd);
+            ::SetCursor(m_annotationEngine.PointerCursor(localPt, 0));
             ::InvalidateRect(m_hwnd, nullptr, FALSE);
             return;
         }
@@ -543,7 +560,7 @@ void SelectionWindow::OnLButtonUp(int x, int y) {
     }
     else if (m_state == State::Annotating) {
         POINT localPt{ x - m_finalRect.left, y - m_finalRect.top };
-        m_annotationEngine.OnMouseUp(localPt);
+        m_annotationEngine.OnMouseUp(localPt, ShapeConstraintHeld());
         m_state = State::Selected;
         ::ReleaseCapture();
         ::InvalidateRect(m_hwnd, nullptr, FALSE);

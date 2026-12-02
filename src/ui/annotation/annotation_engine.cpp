@@ -1,8 +1,32 @@
 #include "pch.h"
 #include "ui/annotation/annotation_engine.h"
+#include <numbers>
 #include <utility>
 
 namespace nskry {
+namespace {
+bool SupportsConstraint(ToolType tool) {
+    return tool == ToolType::Rect || tool == ToolType::Ellipse || tool == ToolType::Line || tool == ToolType::Arrow;
+}
+
+int Octant(POINT start, POINT end) {
+    const auto angle = std::atan2(double(end.y) - start.y, double(end.x) - start.x);
+    return (int(std::lround(angle / (std::numbers::pi / 4))) + 8) % 8;
+}
+
+POINT ConstrainedEndpoint(ToolType tool, POINT start, POINT end) {
+    const LONG dx = end.x - start.x, dy = end.y - start.y;
+    if (tool == ToolType::Rect || tool == ToolType::Ellipse) {
+        const LONG side = (std::max)(std::abs(dx), std::abs(dy));
+        return {start.x + (dx < 0 ? -side : side), start.y + (dy < 0 ? -side : side)};
+    }
+    constexpr POINT directions[]{{1, 0}, {1, 1}, {0, 1}, {-1, 1}, {-1, 0}, {-1, -1}, {0, -1}, {1, -1}};
+    const auto direction = directions[Octant(start, end)];
+    const double length = std::hypot(double(dx), double(dy));
+    const LONG step = std::lround(direction.x && direction.y ? length / std::numbers::sqrt2 : length);
+    return {start.x + direction.x * step, start.y + direction.y * step};
+}
+} // namespace
 
 AnnotationEngine AnnotationEngine::Clone() const {
     AnnotationEngine copy;
@@ -23,6 +47,8 @@ void AnnotationEngine::OnMouseDown(POINT localPt) {
 
     m_isDrawing = true;
     m_drawingTool = m_currentTool;
+    m_rawEndpoint = localPt;
+    m_constrainDrawing = false;
 
     switch (m_drawingTool) {
     case ToolType::Rect:
@@ -58,34 +84,66 @@ void AnnotationEngine::SetTool(ToolType tool) {
     m_currentTool = tool;
 }
 
-bool AnnotationEngine::BeginPointerEdit(POINT point, int tolerance, bool drawOver) {
-    if (drawOver && m_currentTool != ToolType::None) {
-        ClearSelection();
-        return false;
-    }
+std::optional<AnnotationEngine::PointerTarget> AnnotationEngine::HitPointer(POINT point, int tolerance,
+                                                                         bool drawOver) const {
+    if (drawOver && m_currentTool != ToolType::None) return std::nullopt;
     if (m_selected) {
         const auto& shape = *m_shapes[*m_selected];
         const auto handles = shape.Handles();
         for (int i = 0; i < shape.HandleCount(); ++i) {
-            if (std::abs(point.x - handles[i].x) <= tolerance && std::abs(point.y - handles[i].y) <= tolerance) {
-                m_pointerEdit = PointerEdit{point, i, shape.Clone()};
-                return true;
-            }
+            if (std::abs(point.x - handles[i].x) <= tolerance && std::abs(point.y - handles[i].y) <= tolerance)
+                return PointerTarget{*m_selected, i};
         }
     }
     for (size_t i = m_shapes.size(); i > 0; --i) {
-        const auto& shape = *m_shapes[i - 1];
-        if (shape.HitTest(point, tolerance)) {
-            m_selected = i - 1;
-            m_pointerEdit = PointerEdit{point, -1, shape.Clone()};
-            return true;
-        }
+        if (m_shapes[i - 1]->HitTest(point, tolerance)) return PointerTarget{i - 1, -1};
+    }
+    return std::nullopt;
+}
+
+bool AnnotationEngine::BeginPointerEdit(POINT point, int tolerance, bool drawOver) {
+    if (const auto target = HitPointer(point, tolerance, drawOver)) {
+        m_selected = target->shape;
+        m_pointerEdit = PointerEdit{point, target->handle, m_shapes[*m_selected]->Clone()};
+        return true;
     }
     m_selected.reset();
     return false;
 }
 
-void AnnotationEngine::OnMouseMove(POINT localPt) {
+HCURSOR AnnotationEngine::PointerCursor(POINT point, int tolerance, bool drawOver, bool showToolCursor) const {
+    if (m_isDrawing) return ::LoadCursorW(nullptr, IDC_CROSS);
+    const auto target = m_pointerEdit ? std::optional{PointerTarget{*m_selected, m_pointerEdit->handle}}
+                                      : HitPointer(point, tolerance, drawOver);
+    if (target) {
+        if (target->handle < 0) return ::LoadCursorW(nullptr, IDC_SIZEALL);
+        const auto& shape = m_pointerEdit ? *m_pointerEdit->before : *m_shapes[target->shape];
+        if (shape.HandleCount() == 2) {
+            const auto handles = shape.Handles();
+            const LPCWSTR cursors[]{IDC_SIZEWE, IDC_SIZENWSE, IDC_SIZENS, IDC_SIZENESW};
+            return ::LoadCursorW(nullptr, cursors[Octant(handles[0], handles[1]) % 4]);
+        }
+        return ::LoadCursorW(nullptr, target->handle == 1 || target->handle == 2 ? IDC_SIZENESW : IDC_SIZENWSE);
+    }
+    if (!showToolCursor || m_currentTool == ToolType::None) return nullptr;
+    return ::LoadCursorW(nullptr, m_currentTool == ToolType::Text ? IDC_IBEAM : IDC_CROSS);
+}
+
+void AnnotationEngine::UpdateDrawingEndpoint() {
+    auto& shape = static_cast<BoundedAnnotation&>(*m_inProgressShape);
+    shape.endPt = m_constrainDrawing ? ConstrainedEndpoint(m_drawingTool, shape.startPt, m_rawEndpoint) : m_rawEndpoint;
+}
+
+bool AnnotationEngine::SetDrawingConstraint(bool enabled) {
+    if (!m_isDrawing || !m_inProgressShape || !SupportsConstraint(m_drawingTool)) return false;
+    if (m_constrainDrawing != enabled) {
+        m_constrainDrawing = enabled;
+        UpdateDrawingEndpoint();
+    }
+    return true;
+}
+
+void AnnotationEngine::OnMouseMove(POINT localPt, bool constrain) {
     if (m_pointerEdit) {
         const auto& drag = *m_pointerEdit;
         m_shapes[*m_selected]->EditFrom(*drag.before, drag.handle,
@@ -94,13 +152,16 @@ void AnnotationEngine::OnMouseMove(POINT localPt) {
     }
     if (!m_isDrawing || !m_inProgressShape) return;
 
-    if (m_drawingTool == ToolType::Pen)
+    if (m_drawingTool == ToolType::Pen) {
         static_cast<PenShape*>(m_inProgressShape.get())->AddPoint(localPt);
-    else
-        static_cast<BoundedAnnotation*>(m_inProgressShape.get())->endPt = localPt;
+    } else {
+        m_rawEndpoint = localPt;
+        m_constrainDrawing = constrain && SupportsConstraint(m_drawingTool);
+        UpdateDrawingEndpoint();
+    }
 }
 
-void AnnotationEngine::OnMouseUp(POINT localPt) {
+void AnnotationEngine::OnMouseUp(POINT localPt, bool constrain) {
     if (m_pointerEdit) {
         const auto start = m_pointerEdit->start;
         if (start.x != localPt.x || start.y != localPt.y) {
@@ -113,7 +174,7 @@ void AnnotationEngine::OnMouseUp(POINT localPt) {
         return;
     }
     if (!m_isDrawing) return;
-    OnMouseMove(localPt);
+    OnMouseMove(localPt, constrain);
     m_isDrawing = false;
     if (m_inProgressShape) AddShape(std::move(m_inProgressShape));
 }

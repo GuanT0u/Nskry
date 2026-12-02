@@ -703,19 +703,15 @@ LRESULT PipWindow::HandleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         break;
 
     case WM_SETCURSOR:
-        if (m_isEditing) {
+        if (m_isEditing && reinterpret_cast<HWND>(wp) == hwnd && LOWORD(lp) == HTCLIENT) {
             POINT pt;
             ::GetCursorPos(&pt);
             ::ScreenToClient(hwnd, &pt);
             RECT rc{}; ::GetClientRect(hwnd, &rc);
             if (::PtInRect(&rc, pt)) {
-                if (m_annotationEngine.GetTool() == ToolType::Text) {
-                    ::SetCursor(::LoadCursorW(nullptr, MAKEINTRESOURCEW(32513))); // IDC_IBEAM
-                } else if (m_annotationEngine.GetTool() != ToolType::None) {
-                    ::SetCursor(::LoadCursorW(nullptr, MAKEINTRESOURCEW(32515))); // IDC_CROSS
-                } else {
-                    ::SetCursor(::LoadCursorW(nullptr, MAKEINTRESOURCEW(32512))); // IDC_ARROW
-                }
+                const int tolerance = AnnotationEngine::HandleRadius(rc, m_contentW, m_contentH, ::GetDpiForWindow(hwnd));
+                const auto cursor = m_annotationEngine.PointerCursor(AnnotationPoint(pt, rc), tolerance, ::GetKeyState(VK_MENU) < 0);
+                ::SetCursor(cursor ? cursor : ::LoadCursorW(nullptr, IDC_ARROW));
                 return TRUE;
             }
         }
@@ -749,10 +745,21 @@ LRESULT PipWindow::HandleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         break;
     }
 
+    case WM_KEYUP: case WM_SYSKEYUP:
+        if (m_isDrawing && HandleShapeConstraintKey(m_annotationEngine, UINT(wp), false)) {
+            UpdateOverlayFromEngine();
+            return 0;
+        }
+        break;
+
     case WM_KEYDOWN:case WM_SYSKEYDOWN:
         if (!m_isEditing && IsFloatingContextKey(wp))
             return ::SendMessageW(hwnd, WM_CONTEXTMENU, reinterpret_cast<WPARAM>(hwnd), -1);
         if (m_isEditing) {
+            if (m_isDrawing && HandleShapeConstraintKey(m_annotationEngine, UINT(wp), true)) {
+                UpdateOverlayFromEngine();
+                return 0;
+            }
             if (Shortcut(L"core.cancel",UINT(wp))) {
                 if (m_annotationEngine.GetTool() != ToolType::None) {
                     CommitTextEdit();
@@ -1085,6 +1092,7 @@ void PipWindow::OnLButtonDown(int x, int y) {
     if (m_annotationEngine.BeginPointerEdit(image, tolerance, ::GetKeyState(VK_MENU) < 0)) {
         m_isDrawing = true;
         ::SetCapture(m_hwnd);
+        ::SetCursor(m_annotationEngine.PointerCursor(image, 0));
     } else if (m_annotationEngine.GetTool() == ToolType::Text) {
         OpenTextEdit({x, y}, image);
     } else if (m_annotationEngine.GetTool() != ToolType::None) {
@@ -1128,7 +1136,9 @@ void PipWindow::OnMouseMove(int x, int y) {
     RECT viewport{};
     ::GetClientRect(m_hwnd, &viewport);
     if (::IsRectEmpty(&viewport)) return;
-    m_annotationEngine.OnMouseMove(AnnotationPoint({x, y}, viewport));
+    const auto image = AnnotationPoint({x, y}, viewport);
+    m_annotationEngine.OnMouseMove(image, ShapeConstraintHeld());
+    if (const auto cursor = m_annotationEngine.PointerCursor(image, 0)) ::SetCursor(cursor);
     UpdateOverlayFromEngine();
 }
 
@@ -1138,7 +1148,7 @@ void PipWindow::OnLButtonUp(int x, int y) {
     RECT viewport{};
     ::GetClientRect(m_hwnd, &viewport);
     if (::IsRectEmpty(&viewport)) m_annotationEngine.CancelPointer();
-    else m_annotationEngine.OnMouseUp(AnnotationPoint({x, y}, viewport));
+    else m_annotationEngine.OnMouseUp(AnnotationPoint({x, y}, viewport), ShapeConstraintHeld());
     ::ReleaseCapture();
     UpdateOverlayFromEngine();
 }

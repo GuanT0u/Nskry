@@ -41,10 +41,12 @@ public:
 
     // Mouse Interactions (coordinates in selection/target local space)
     void OnMouseDown(POINT localPt);
-    void OnMouseMove(POINT localPt);
-    void OnMouseUp(POINT localPt);
+    void OnMouseMove(POINT localPt, bool constrain = false);
+    void OnMouseUp(POINT localPt, bool constrain = false);
+    bool SetDrawingConstraint(bool enabled);
 
     bool BeginPointerEdit(POINT localPt, int tolerance, bool drawOver = false);
+    HCURSOR PointerCursor(POINT localPt, int tolerance, bool drawOver = false, bool showToolCursor = true) const;
     void CancelPointer();
     bool ClearSelection();
     bool HasSelection() const { return m_selected.has_value(); }
@@ -86,6 +88,9 @@ private:
     void AddShape(std::unique_ptr<AnnotationShape> shape);
     void RecordChange(size_t index, std::unique_ptr<AnnotationShape> alternate);
     bool ApplyHistory(std::vector<Change>& from, std::vector<Change>& to);
+    struct PointerTarget { size_t shape; int handle; };
+    std::optional<PointerTarget> HitPointer(POINT point, int tolerance, bool drawOver) const;
+    void UpdateDrawingEndpoint();
 
     std::vector<Change> m_undoStack, m_redoStack;
     std::unique_ptr<AnnotationShape> m_inProgressShape;
@@ -97,6 +102,8 @@ private:
     };
     std::optional<PointerEdit> m_pointerEdit;
     ToolType m_drawingTool = ToolType::None;
+    POINT m_rawEndpoint{};
+    bool m_constrainDrawing = false;
 
     bool  m_isDrawing = false;
 };

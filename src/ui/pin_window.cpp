@@ -395,10 +395,21 @@ LRESULT PinWindow::HandleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
         break;
 
+    case WM_KEYUP: case WM_SYSKEYUP:
+        if (m_isDrawing && HandleShapeConstraintKey(m_annotationEngine, UINT(wp), false)) {
+            ::InvalidateRect(hwnd, nullptr, FALSE);
+            return 0;
+        }
+        break;
+
     case WM_KEYDOWN:case WM_SYSKEYDOWN:
         if (!m_isEditing && IsFloatingContextKey(wp))
             return ::SendMessageW(hwnd, WM_CONTEXTMENU, reinterpret_cast<WPARAM>(hwnd), -1);
         if (m_isEditing) {
+            if (m_isDrawing && HandleShapeConstraintKey(m_annotationEngine, UINT(wp), true)) {
+                ::InvalidateRect(hwnd, nullptr, FALSE);
+                return 0;
+            }
             if (Shortcut(L"core.cancel",UINT(wp))) {
                 FinishEdit(false);
                 return 0;
@@ -437,16 +448,21 @@ LRESULT PinWindow::HandleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         break;
 
     case WM_SETCURSOR:
-        if (m_isEditing) {
+        if (m_isEditing && reinterpret_cast<HWND>(wp) == hwnd && LOWORD(lp) == HTCLIENT) {
             POINT pt;
             ::GetCursorPos(&pt);
             ::ScreenToClient(hwnd, &pt);
-            if (::PtInRect(&m_toolbarBounds, pt)) {
+            if (!m_isDrawing && ::PtInRect(&m_toolbarBounds, pt)) {
                 ::SetCursor(::LoadCursorW(nullptr, MAKEINTRESOURCEW(32649))); // IDC_HAND
                 return TRUE;
-            } else if (m_annotationEngine.GetTool() != ToolType::None) {
-                ::SetCursor(::LoadCursorW(nullptr, MAKEINTRESOURCEW(32515))); // IDC_CROSS
-                return TRUE;
+            }
+            POINT image{};
+            if (ClientPointToBitmap(pt.x, pt.y, image, m_isDrawing)) {
+                const int tolerance = AnnotationEngine::HandleRadius(ImageRect(), m_width, m_height, ::GetDpiForWindow(hwnd));
+                if (const auto cursor = m_annotationEngine.PointerCursor(image, tolerance, ::GetKeyState(VK_MENU) < 0)) {
+                    ::SetCursor(cursor);
+                    return TRUE;
+                }
             }
         }
         break;
@@ -954,6 +970,7 @@ void PinWindow::OnLButtonDown(int x, int y) {
     if (m_annotationEngine.BeginPointerEdit(bitmapPoint, tolerance, ::GetKeyState(VK_MENU) < 0)) {
         m_isDrawing = true;
         ::SetCapture(m_hwnd);
+        ::SetCursor(m_annotationEngine.PointerCursor(bitmapPoint, 0));
     } else if (ClientPointToBitmap(x, y, bitmapPoint)) {
         if (m_annotationEngine.GetTool() == ToolType::Text) {
             OpenTextEdit({x, y}, bitmapPoint);
@@ -995,7 +1012,8 @@ void PinWindow::OnMouseMove(int x, int y) {
     if (m_isDrawing) {
         POINT bitmapPoint{};
         if (ClientPointToBitmap(x, y, bitmapPoint, true)) {
-            m_annotationEngine.OnMouseMove(bitmapPoint);
+            m_annotationEngine.OnMouseMove(bitmapPoint, ShapeConstraintHeld());
+            if (const auto cursor = m_annotationEngine.PointerCursor(bitmapPoint, 0)) ::SetCursor(cursor);
             ::InvalidateRect(m_hwnd, nullptr, FALSE);
         }
         return;
@@ -1020,7 +1038,7 @@ void PinWindow::OnLButtonUp(int x, int y) {
         m_isDrawing = false;
         POINT bitmapPoint{};
         if (ClientPointToBitmap(x, y, bitmapPoint, true)) {
-            m_annotationEngine.OnMouseUp(bitmapPoint);
+            m_annotationEngine.OnMouseUp(bitmapPoint, ShapeConstraintHeld());
         } else {
             m_annotationEngine.CancelPointer();
         }

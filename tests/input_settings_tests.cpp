@@ -284,6 +284,7 @@ bool VerifySettingsService(nskry::HotkeyManager& hotkeys) {
     const auto baseline = service.Snapshot();
     auto draft = baseline.settings;
     draft.notifications = !draft.notifications;
+    draft.shortcuts[ShapeConstraintId] = L"Alt";
     std::wstring error;
     bool ok = Check(service.Apply(draft, error, baseline.revision) && commits == 1, "apply through shared configuration service");
     const auto applied = service.Snapshot();
@@ -292,6 +293,11 @@ bool VerifySettingsService(nskry::HotkeyManager& hotkeys) {
     json::Value persisted;
     ok &= Check(json::ParseUtf8File(file.wstring(), persisted) && persisted.Find(L"extension"),
                 "existing extension fields survive settings commits");
+    std::wstring shapeConstraint;
+    const auto* bindings = persisted.Find(L"hotkeys");
+    ok &= Check(baseline.settings.shortcuts.at(ShapeConstraintId) == L"Shift" && bindings &&
+                bindings->GetString(ShapeConstraintId, shapeConstraint) && shapeConstraint == L"Alt",
+                "old profiles receive Shift and a custom shape modifier is persisted");
     draft.shortcuts[L"core.monitor"] = L"Ctrl+C";
     ok &= Check(!service.Apply(draft, error, applied.revision) && commits == 1, "shortcut conflict rejected by Core");
     ok &= VerifyPreviewSettings(service);
@@ -367,6 +373,12 @@ int wmain(int argc, wchar_t** argv) {
     std::wstring validation;
     ok &= Check(ValidateShortcuts(CoreShortcuts(), {}, validation),
                 "defaults permit same cancel key across distinct contexts");
+    for (const auto* binding : {L"Ctrl", L"Shift", L"Alt", L""})
+        ok &= Check(ValidateShortcuts(CoreShortcuts(), {{ShapeConstraintId, binding}}, validation),
+                    "shape constraint supports a single Ctrl, Shift or Alt, or disabled");
+    for (const auto* binding : {L"Ctrl+Shift", L"Ctrl+A", L"Win"})
+        ok &= Check(!ValidateShortcuts(CoreShortcuts(), {{ShapeConstraintId, binding}}, validation),
+                    "shape constraint rejects other bindings");
     ok &= Check(!ValidateShortcuts(CoreShortcuts(), {{L"core.redo", L"Ctrl+Z"}}, validation),
                 "ambiguous local key rejected");
     ok &= Check(!ValidateShortcuts(CoreShortcuts(), {{L"core.monitor", L"Ctrl+C"}}, validation),

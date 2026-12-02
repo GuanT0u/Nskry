@@ -5,6 +5,19 @@
 #include <optional>
 
 namespace nskry {
+inline UINT ConfiguredShapeConstraintKey() {
+    return ShapeConstraintKey(SettingsManager::Instance().GetShortcutValue(ShapeConstraintShortcut));
+}
+
+inline bool ShapeConstraintHeld() {
+    const UINT key = ConfiguredShapeConstraintKey();
+    return key && ::GetKeyState(key) < 0;
+}
+
+inline bool HandleShapeConstraintKey(AnnotationEngine& engine, UINT key, bool pressed) {
+    return input::NormalizeKey(key) == ConfiguredShapeConstraintKey() && engine.SetDrawingConstraint(pressed);
+}
+
 inline bool IsShapeTool(ToolType tool) {
     return tool == ToolType::Rect || tool == ToolType::Ellipse || tool == ToolType::Line;
 }

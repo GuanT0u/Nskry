@@ -1,12 +1,31 @@
 #pragma once
 #include "../../sdk/nskry_input.h"
 namespace nskry {
+inline constexpr wchar_t ShapeConstraintId[] = L"core.annotation.constraint";
+
+inline UINT ShapeConstraintKey(std::wstring_view text) {
+    const auto first = text.find_first_not_of(L" \t");
+    if (first == text.npos) return 0;
+    text = text.substr(first, text.find_last_not_of(L" \t") - first + 1);
+    const auto equals = [&](std::wstring_view key) {
+        return text.size() == key.size() &&
+            ::CompareStringOrdinal(text.data(), int(text.size()), key.data(), int(key.size()), TRUE) == CSTR_EQUAL;
+    };
+    if (equals(L"Shift")) return VK_SHIFT;
+    if (equals(L"Ctrl") || equals(L"Control")) return VK_CONTROL;
+    if (equals(L"Alt")) return VK_MENU;
+    return 0;
+}
+
 struct ShortcutDefinition {
     std::wstring id, label, defaultShortcut, pluginId, pluginName;
     input::Kind kind = input::Kind::Key;
     bool official = false, generalJump = false;
     bool pluginCommand = false; // Optional commands v1; not a capture/launch route.
 };
+inline const ShortcutDefinition ShapeConstraintShortcut{
+    ShapeConstraintId, L"Hold to constrain annotation shapes (Shift, Ctrl or Alt)", L"Shift", {}, {}, input::Kind::Hold};
+
 inline std::vector<ShortcutDefinition> CoreShortcuts() {
     using K = input::Kind;
     return {{L"core.capture", L"Capture", L"Ctrl+Alt+A", {}, {}, K::Global},
@@ -22,6 +41,7 @@ inline std::vector<ShortcutDefinition> CoreShortcuts() {
             {L"core.editor.cancel", L"Cancel editor / tool mode", L"Esc"},
             {L"core.editor.confirm", L"Confirm cut / OCR selection", L"Enter"},
             {L"core.precision", L"Hold for precision adjustment", L"Alt", {}, {}, K::Hold},
+            ShapeConstraintShortcut,
             {L"core.editor.zoom", L"Editor zoom", L"Wheel", {}, {}, K::Wheel},
             {L"core.editor.pan_x", L"Editor horizontal pan", L"Shift+Wheel", {}, {}, K::Wheel},
             {L"core.editor.pan_y", L"Editor vertical pan", L"Alt+Wheel", {}, {}, K::Wheel}};
@@ -33,6 +53,7 @@ inline const wchar_t* ShortcutLabelZh(std::wstring_view id) {
         {L"core.copy", L"复制选区"}, {L"core.save", L"保存选区"}, {L"core.text.accept", L"确认文字标注"},
         {L"core.text.cancel", L"取消文字标注"}, {L"core.editor.cancel", L"取消编辑或退出工具"},
         {L"core.editor.confirm", L"确认切除或文字识别选区"}, {L"core.precision", L"按住以精细调整"},
+        {ShapeConstraintId, L"按住以绘制标准形状（Shift、Ctrl 或 Alt）"},
         {L"core.editor.zoom", L"编辑器缩放"}, {L"core.editor.pan_x", L"编辑器水平平移"},
         {L"core.editor.pan_y", L"编辑器垂直平移"},
     };
@@ -73,6 +94,11 @@ inline bool ValidateShortcuts(const std::vector<ShortcutDefinition> &definitions
             continue;
         const auto* localized = chinese ? ShortcutLabelZh(row.id) : L"";
         const auto label = *localized ? std::wstring(localized) : row.label;
+        if (row.id == ShapeConstraintId && !ShapeConstraintKey(text)) {
+            error = chinese ? L"标准形状快捷键请选择 Shift、Ctrl 或 Alt。" :
+                              L"Choose Shift, Ctrl or Alt for the shape constraint.";
+            return false;
+        }
         input::Chord c;
         if (!input::Parse(text, row.kind, c)) {
             error = chinese ? L"「" + label + L"」的快捷键无效。请使用修饰键与一个主键。滚轮快捷键可使用 Shift+Wheel。"
@@ -81,6 +107,8 @@ inline bool ValidateShortcuts(const std::vector<ShortcutDefinition> &definitions
             return false;
         }
         std::wstring scope = row.pluginId.empty() ? L"core.annotation" : row.pluginId;
+        if (row.id == ShapeConstraintId)
+            scope = row.id; // Precision adjusts capture bounds. Shape constraint applies only while drawing.
         if (row.id.starts_with(L"core.editor."))
             scope = L"core.editor";
         if (row.id.starts_with(L"core.text."))

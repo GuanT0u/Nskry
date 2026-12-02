@@ -245,6 +245,18 @@ struct SelectionWindowTestAccess {
             window.ActivateToolbarItem(*option);
             if (window.m_annotationEngine.GetTool() != shape) return false;
         }
+        window.m_annotationEngine.SetTool(ToolType::Rect);
+        window.OnLButtonDown(70, 73);
+        window.OnMouseMove(116, 89);
+        const auto snapshot = [&] {
+            return window.m_annotationEngine.RenderOverlayRgba(nullptr, 0, 0, 150, 130);
+        };
+        const auto free = snapshot();
+        ::SendMessageW(window.m_hwnd, WM_KEYDOWN, ConfiguredShapeConstraintKey(), 0);
+        if (snapshot() == free) return false;
+        ::SendMessageW(window.m_hwnd, WM_KEYUP, ConfiguredShapeConstraintKey(), 0);
+        if (snapshot() != free) return false;
+        window.OnLButtonUp(116, 89);
         window.ActivateToolbarItem(*shapes());
         auto& settings = SettingsManager::Instance();
         const auto original = settings.GetUserSettings();
@@ -505,17 +517,52 @@ int wmain(int argc, wchar_t** argv) {
                      "mosaic strength changes the rendered pixel block size");
     }
     {
+        const POINT start{40, 40};
+        const auto render = [&](ToolType tool, POINT end) {
+            AnnotationEngine engine;
+            engine.SetTool(tool);
+            engine.OnMouseDown(start);
+            engine.OnMouseUp(end);
+            return engine.RenderOverlayRgba(nullptr, 0, 0, 100, 100);
+        };
+        struct ShapeDrag { ToolType tool; POINT freeEnd, snappedEnd; };
+        const ShapeDrag drags[]{{ToolType::Rect, {64, 52}, {64, 64}},
+                                {ToolType::Ellipse, {24, 65}, {15, 65}},
+                                {ToolType::Line, {80, 49}, {81, 40}},
+                                {ToolType::Arrow, {24, 25}, {24, 24}},
+                                {ToolType::Arrow, {30, 75}, {40, 76}}};
+        for (const auto& [tool, freeEnd, snappedEnd] : drags) {
+            const auto free = render(tool, freeEnd), snapped = render(tool, snappedEnd);
+            AnnotationEngine engine;
+            engine.SetTool(tool);
+            engine.OnMouseDown(start);
+            engine.OnMouseMove(freeEnd);
+            const auto preview = [&] { return engine.RenderOverlayRgba(nullptr, 0, 0, 100, 100); };
+            ok &= Expect(free != snapped && preview() == free && engine.SetDrawingConstraint(true) &&
+                         preview() == snapped && engine.SetDrawingConstraint(false) && preview() == free,
+                         "holding or releasing the modifier updates a stationary drag");
+            engine.OnMouseUp(freeEnd, true);
+            ok &= Expect(preview() == snapped, "mouse release commits the constrained shape");
+        }
+    }
+    {
         AnnotationEngine engine;
         engine.SetTool(ToolType::Rect);
         engine.OnMouseDown({8, 8});
         engine.OnMouseUp({28, 28});
         const auto original = engine.RenderOverlayRgba(nullptr, 0, 0, 64, 64);
+        ok &= Expect(engine.PointerCursor({18, 8}, 4) == ::LoadCursorW(nullptr, IDC_SIZEALL) &&
+                     engine.PointerCursor({18, 18}, 4) == ::LoadCursorW(nullptr, IDC_CROSS),
+                     "cursor distinguishes a movable stroke from a drawable hollow interior");
         ok &= Expect(!engine.BeginPointerEdit({18, 18}, 4) && engine.BeginPointerEdit({18, 8}, 4),
                      "unfilled rectangle interior starts a new shape, while its stroke selects it");
         engine.OnMouseUp({18, 8});
         const auto preview = engine.RenderOverlayRgba(nullptr, 0, 0, 64, 64, 4);
         ok &= Expect(preview != original && engine.RenderOverlayRgba(nullptr, 0, 0, 64, 64) == original,
                      "selection handles are visible only in the editing preview");
+        ok &= Expect(engine.PointerCursor({28, 28}, 4) == ::LoadCursorW(nullptr, IDC_SIZENWSE) &&
+                     engine.PointerCursor({28, 8}, 4) == ::LoadCursorW(nullptr, IDC_SIZENESW),
+                     "opposite resize diagonals use their own cursors");
         ok &= Expect(engine.BeginPointerEdit({28, 28}, 4), "drag the rectangle corner handle");
         engine.OnMouseMove({39, 40});
         engine.OnMouseUp({39, 40});
@@ -533,9 +580,41 @@ int wmain(int argc, wchar_t** argv) {
     {
         TextShape text({4, 6}, L"Text", RGB(255, 255, 255), 16);
         const auto original = text.Clone();
+        const auto bounds = original->Bounds();
+        for (int corner = 0; corner < 4; ++corner) {
+            const LONG dx = corner & 1 ? 35 : -35, dy = corner & 2 ? 14 : -14;
+            text.EditFrom(*original, corner, {dx, dy});
+            RECT expected = bounds;
+            (corner & 1 ? expected.right : expected.left) += dx;
+            (corner & 2 ? expected.bottom : expected.top) += dy;
+            const auto actual = text.Bounds();
+            ok &= Expect(::EqualRect(&actual, &expected), "text corner follows both drag axes with its opposite corner anchored");
+        }
+        const auto inkBounds = [](AnnotationShape& shape) {
+            constexpr int canvas = 160;
+            std::vector<uint32_t> pixels(canvas * canvas);
+            {
+                Gdiplus::Bitmap bitmap(canvas, canvas, canvas * 4, PixelFormat32bppARGB,
+                                       reinterpret_cast<BYTE*>(pixels.data()));
+                Gdiplus::Graphics graphics(&bitmap);
+                graphics.SetTextRenderingHint(Gdiplus::TextRenderingHintAntiAliasGridFit);
+                shape.Draw(graphics, nullptr, 0, 0, canvas, canvas);
+            }
+            RECT ink{canvas, canvas, 0, 0};
+            for (LONG y = 0; y < canvas; ++y) {
+                for (LONG x = 0; x < canvas; ++x) {
+                    if (!(pixels[y * canvas + x] >> 24)) continue;
+                    ink = {(std::min)(ink.left, x), (std::min)(ink.top, y),
+                           (std::max)(ink.right, x + 1), (std::max)(ink.bottom, y + 1)};
+                }
+            }
+            return ink;
+        };
         text.EditFrom(*original, 3, {40, 0});
-        ok &= Expect(text.fontSize > 16 && text.pt.x == 4 && text.pt.y == 6,
-                     "text corner drag scales up while keeping the opposite corner anchored");
+        const auto originalInk = inkBounds(*original), widerInk = inkBounds(text);
+        ok &= Expect(!::IsRectEmpty(&originalInk) && widerInk.right - widerInk.left > originalInk.right - originalInk.left &&
+                     widerInk.top == originalInk.top && widerInk.bottom == originalInk.bottom,
+                     "text pixels resize along the dragged axis while the other axis keeps its bounds");
         const EllipseShape ellipse({10, 10}, {90, 60}, RGB(255, 255, 255), 4, false);
         const EllipseShape filled({10, 10}, {90, 60}, RGB(255, 255, 255), 4, true);
         const MosaicShape mosaic({10, 10}, {90, 60});
