@@ -116,6 +116,18 @@ is not a finalized redistributable: vendor runtime notice collection and a
 CPU-only binary dependency audit remain release gates. No automatic installer
 component or public bundled package is enabled before these gates pass.
 
+For the Windows x64 Ruy candidate, build CTranslate2 4.6.0 from commit
+`617405f4b050e994e829d527da6caa0e0030afe7` with its pinned spdlog,
+cpu_features and Ruy submodules. Configure MSVC Release with
+`WITH_RUY=ON`, `WITH_MKL=OFF`, `WITH_CUDA=OFF`, `WITH_CUDNN=OFF`,
+`OPENMP_RUNTIME=NONE`, `BUILD_CLI=OFF` and `BUILD_TESTS=OFF`. Pass the
+resulting `ctranslate2.dll` to `freeze_worker.ps1 -RuyCpuLibrary`, keeping the
+pinned Windows 4.6.0 wheel in the freeze environment for the Python extension.
+The recipe checks the extension's imports, omits the wheel's cuDNN and Intel
+OpenMP binaries and excludes Python's optional OpenSSL modules. It freezes the
+worker with one inference thread to avoid a Ruy teardown hang on Windows. Record
+the native source revisions and package notices with the output.
+
 ## Resource/privacy limits
 
 No worker/model/polling at init. One active task, 2 inference threads, CPU INT8.

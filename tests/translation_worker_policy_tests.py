@@ -45,6 +45,12 @@ class PolicyTests(unittest.TestCase):
         self.real_prefix = worker.source_prefix
         prefix.start()
 
+    def test_ruy_freeze_selects_single_thread(self):
+        with TemporaryDirectory() as path, patch.object(sys, "_MEIPASS", path, create=True):
+            self.assertEqual(worker.inference_threads(), 2)
+            (Path(path) / "nskry-ruy-cpu").touch()
+            self.assertEqual(worker.inference_threads(), 1)
+
     def test_required_model_marker_is_validated_not_silently_tokenized_as_text(self):
         with patch.object(Path, "stat", return_value=types.SimpleNamespace(st_size=100)):
             with patch.object(Path, "read_text", return_value='["</s>", ">>cmn_Hans<<"]'):

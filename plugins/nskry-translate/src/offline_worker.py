@@ -12,6 +12,13 @@ MAX_PARTS = 128
 MAX_REPLY_BYTES = 2 * 1024 * 1024
 
 
+def inference_threads():
+    # The Windows Ruy build can hang during teardown with multiple intra-op
+    # threads. The freeze recipe marks only packages built with that backend.
+    frozen_data = getattr(sys, "_MEIPASS", None)
+    return 1 if frozen_data and (Path(frozen_data) / "nskry-ruy-cpu").is_file() else 2
+
+
 class TranslationError(ValueError):
     """Only stable codes cross the process boundary, never exception/path text."""
     def __init__(self, code):
@@ -157,7 +164,7 @@ def translate(root, direction, text, metrics=None):
         source = sentencepiece.SentencePieceProcessor(model_file=str(pack / "source.spm"))
         target = sentencepiece.SentencePieceProcessor(model_file=str(pack / "target.spm"))
         engine = ctranslate2.Translator(str(pack / "int8"), device="cpu", compute_type="int8",
-                                        inter_threads=1, intra_threads=2)
+                                        inter_threads=1, intra_threads=inference_threads())
     except MemoryError:
         raise
     except RuntimeError as error:
