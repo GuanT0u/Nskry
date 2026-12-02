@@ -5,6 +5,7 @@
 #include "nskry_text_translation.h"
 #include "nskry_image_recognition.h"
 #include "../../common/ocr_client.h"
+#include "image_translation.h"
 #include "online_settings.h"
 #include "online_translation.h"
 #include "translation_policy.h"
@@ -31,6 +32,17 @@ bool useOcrPlugin{};
 NskryAcquireOcrV1 acquireOcr{};
 bool hasOfflineEngine{};
 HWND taskDispatch{}; // Exists only while a task needs completion delivery.
+enum : int { ImageViewId = 26, OriginalImageId, CopyImageId };
+struct CapturedTranslation {
+    TranslationBitmap original, translated;
+    std::vector<ImageTextSpan> spans;
+    std::wstring source;
+    int32_t (*copyToClipboard)(HBITMAP){};
+    bool showImage = true;
+    bool showOriginal{};
+};
+CapturedTranslation capture;
+RECT imageCanvas{};
 const wchar_t *TextOnlyProvider() {
     if (recognitionService.available && recognitionService.available(L"nskry-ocr-provider"))
         return L"nskry-ocr-provider";
@@ -77,6 +89,9 @@ struct Task {
     std::thread thread;
     std::atomic<bool> done{false};
     std::wstring result, error;
+    std::vector<ImageTextSpan> spans;
+    TranslationBitmap translatedImage;
+    bool translatingImage{};
     std::wstring successMessage = L"Done. Experimental offline translation; review the result.";
     bool ocr{};
     bool online{};
@@ -106,6 +121,24 @@ const wchar_t *ChooseEngineHint() {
     return nskry::plugin_ui::Text(L"Choose an online engine, then click Translate. MyMemory needs no setup.",
                                   L"请选择在线引擎，再点击「翻译」。MyMemory 无需配置。");
 }
+void RefreshImageView() {
+    if (!window) return;
+    const bool image = capture.original && capture.showImage;
+    const auto show = [](int id, bool visible) {
+        if (const auto child = GetDlgItem(window, id)) ShowWindow(child, visible ? SW_SHOWNA : SW_HIDE);
+    };
+    for (const int id : {10, 11, 24, 25, 3, 5}) show(id, !image);
+    show(ImageViewId, capture.original != nullptr);
+    show(OriginalImageId, image && capture.translated != nullptr);
+    show(CopyImageId, image && capture.translated != nullptr && capture.copyToClipboard);
+    SetWindowTextW(GetDlgItem(window, ImageViewId), image
+        ? nskry::plugin_ui::Text(L"View text", L"查看文本") : nskry::plugin_ui::Text(L"View image", L"查看图片"));
+    SetWindowTextW(GetDlgItem(window, OriginalImageId), capture.showOriginal
+        ? nskry::plugin_ui::Text(L"Show translation", L"显示译图") : nskry::plugin_ui::Text(L"Show original", L"显示原图"));
+    EnableWindow(GetDlgItem(window, CopyImageId), !task && !capture.showOriginal);
+    InvalidateRect(window, &imageCanvas, TRUE);
+}
+
 void RefreshProviderControls() {
     const auto provider = SelectedProvider();
     const bool offline = provider == Provider::Offline;
@@ -117,8 +150,9 @@ void RefreshProviderControls() {
     EnableWindow(GetDlgItem(window, 5), hasResult);
     EnableWindow(GetDlgItem(window, 22), !task && (recognitionService.available || useOcrPlugin));
     SetWindowTextW(GetDlgItem(window, 23), nskry::plugin_ui::Text(
-        L"The default uses the local layout provider. The optional text-only interface supports older OCR integrations.",
-        L"默认使用本地布局识别接口。可选的纯文本接口供兼容旧版 OCR 集成使用。"));
+        L"Image translation uses local OCR layout. Enable text-only OCR for compatibility with older integrations.",
+        L"图片翻译使用本地 OCR 排版。纯文本 OCR 选项用于兼容旧版集成。"));
+    RefreshImageView();
 }
 std::wstring Text(HWND control) {
     const auto size = GetWindowTextLengthW(control);
@@ -134,6 +168,11 @@ std::filesystem::path PluginDirectory() {
         winrt::throw_last_error();
     return std::filesystem::path(path).parent_path();
 }
+TranslationBitmap CopyCapture(HBITMAP bitmap) {
+    return TranslationBitmap(CopyImage(bitmap, IMAGE_BITMAP, 0, 0, LR_CREATEDIBSECTION),
+                             [](void* handle) { if (handle) DeleteObject(handle); });
+}
+
 void FinishTask() {
     if (task && task->recognitionTicket && !task->done.load()) {
         if (WaitForSingleObject(task->cancel, 0) == WAIT_OBJECT_0)
@@ -172,9 +211,30 @@ void FinishTask() {
                                      L"已取消。服务端可能已处理发送的文字。")
                                  : nskry::plugin_ui::Text(L"Canceled.", L"已取消。"))
                  : (task->error.empty() ? task->successMessage : task->error);
-    if (!canceled && task->error.empty() && task->parts > 1)
+    if (!canceled && task->error.empty() && task->parts > 1 && !task->translatingImage)
         message += std::wstring(nskry::plugin_ui::Text(L" (", L"（")) + std::to_wstring(task->parts) +
                    nskry::plugin_ui::Text(L" bounded parts)", L" 段）");
+    if (!canceled && task->error.empty() && capture.original) {
+        if (task->ocr) {
+            capture.source = task->result;
+            capture.spans = std::move(task->spans);
+            if (capture.spans.empty()) {
+                capture.showImage = false;
+                message = nskry::plugin_ui::Text(L"OCR returned text without usable positions. Showing text.",
+                                                 L"OCR 未返回可用的文字位置，已切换到文本。");
+            }
+        } else if (task->translatingImage) {
+            capture.translated = std::move(task->translatedImage);
+            capture.showOriginal = false;
+            if (!capture.translated) {
+                capture.showImage = false;
+                message = nskry::plugin_ui::Text(L"Could not fit the translation to the recognized regions. Showing text.",
+                                                 L"无法按识别区域合成译图，已显示译文。");
+            }
+        }
+    }
+    if (!closing && task->ocr && !canceled && !task->error.empty())
+        capture.showImage = false;
     SetWindowTextW(statusLabel, message.c_str());
     if (!canceled)
         SetWindowTextW(task->ocr ? sourceEdit : resultEdit, task->result.c_str());
@@ -276,6 +336,8 @@ bool BeginTranslation() {
             starting = false;
         }
     } guard;
+    capture.translated.reset();
+    capture.showOriginal = false;
     SetWindowTextW(resultEdit, L"");
     RefreshProviderControls();
     const auto chosen = SelectedProvider();
@@ -283,7 +345,14 @@ bool BeginTranslation() {
         SetWindowTextW(statusLabel, ChooseEngineHint());
         return false;
     }
-    auto text = Text(sourceEdit), root = Text(packEdit);
+    const auto source = Text(sourceEdit);
+    const bool image = capture.original && !capture.spans.empty() && source == capture.source;
+    if (!image && capture.original && source != capture.source) {
+        capture.showImage = false;
+        RefreshImageView();
+    }
+    auto text = image ? JoinImageText(capture.spans) : source;
+    auto root = Text(packEdit);
     if (ValidateText(text) != InputError::None) {
         SetWindowTextW(statusLabel, nskry::plugin_ui::Text(L"No valid text found. Edit the source (maximum 16000 UTF-16 units).", L"未找到有效文字。请编辑原文，最多 16000 个 UTF-16 代码单元。"));
         return false;
@@ -301,13 +370,35 @@ bool BeginTranslation() {
         toChinese = language == SourceLanguage::English;
     }
     const auto provider = *chosen;
+    // GDI may be painting the preview during worker OCR or composition.
+    // Give the worker a separate bitmap so each DC owns its selected handle.
+    auto compositionSource = image ? CopyCapture(static_cast<HBITMAP>(capture.original.get())) : TranslationBitmap{};
+    if (image && !compositionSource) {
+        SetWindowTextW(statusLabel, nskry::plugin_ui::Text(L"Could not prepare the image for translation.",
+                                                         L"无法准备待翻译的图片。"));
+        return false;
+    }
+    const auto render = [bitmap = std::move(compositionSource),
+                         spans = image ? capture.spans : std::vector<ImageTextSpan>{}]
+                        (Task& work, std::wstring result) {
+        work.translatingImage = !!bitmap;
+        if (bitmap && WaitForSingleObject(work.cancel, 0) != WAIT_OBJECT_0)
+            work.translatedImage = RenderImageTranslation(static_cast<HBITMAP>(bitmap.get()), spans, result);
+        return result;
+    };
     if (provider == Provider::Offline) {
-        Start(false, [text, root, toChinese](Task &work) {
+        Start(false, [text, root, toChinese, render](Task &work) {
             auto result = RunOffline(PluginDirectory(), work.cancel, text, root, toChinese);
             work.parts = result.parts;
-            return std::move(result.text);
+            return render(work, std::move(result.text));
         });
     } else {
+        if (image && capture.spans.size() > 16) {
+            SetWindowTextW(statusLabel, nskry::plugin_ui::Text(
+                L"Online image translation supports up to 16 text regions. Select a smaller area or use offline translation.",
+                L"在线图片翻译最多支持 16 个文字区域。请缩小选区或使用离线翻译。"));
+            return false;
+        }
         OnlineConfig config;
         std::wstring error;
         if (provider != Provider::MyMemory && !LoadOnlineConfig(provider, config, error)) {
@@ -335,7 +426,7 @@ bool BeginTranslation() {
             config.endpoint = L"https://api.mymemory.translated.net/get";
         }
         const auto prompt =
-            nskry::plugin_ui::Text(L"Send the source text shown on the left (", L"将左侧显示的原文（") + std::to_wstring(text.size()) +
+            nskry::plugin_ui::Text(L"Send the source text (", L"将原文（") + std::to_wstring(text.size()) +
             nskry::plugin_ui::Text(L" UTF-16 units) to:\r\n", L" 个 UTF-16 代码单元）发送至：\r\n") + config.endpoint +
             nskry::plugin_ui::Text(
                 L"\r\n\r\nThe request contains this text and language direction, plus the configured model, "
@@ -356,6 +447,8 @@ bool BeginTranslation() {
                                 L"https://mymemory.translated.net/terms-and-conditions\r\n\r\n"))
                  : std::wstring(
                        nskry::plugin_ui::Text(L"Check the provider's privacy and billing policy before continuing.\r\n\r\n", L"继续前请核对服务商的隐私和计费政策。\r\n\r\n"))) +
+            (image ? nskry::plugin_ui::Text(L"Image text may be sent in separate requests by region.\r\n\r\n",
+                                           L"图片文字可能按区域分开发送。\r\n\r\n") : L"") +
             nskry::plugin_ui::Text(L"Send this text now?", L"现在发送这段文字吗？");
         if (MessageBoxW(window, prompt.c_str(), nskry::plugin_ui::Text(L"Confirm online text upload", L"确认在线上传"),
                         MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) != IDYES ||
@@ -367,8 +460,8 @@ bool BeginTranslation() {
         }
         Start(
             false,
-            [text, config, provider, toChinese](Task &work) {
-                return RunOnline(provider, config, text, toChinese, work.cancel);
+            [text, config, provider, toChinese, image, render](Task &work) {
+                return render(work, RunOnline(provider, config, text, toChinese, work.cancel, image));
             },
             true);
     }
@@ -419,6 +512,16 @@ LRESULT CALLBACK Procedure(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
         if (message == WM_CTLCOLORSTATIC || message == WM_CTLCOLOREDIT)
             return nskry::plugin_ui::ControlColors(wp, nskry::plugin_ui::preferences.theme,
                 message == WM_CTLCOLOREDIT || reinterpret_cast<HWND>(lp) == resultEdit);
+        if (message == WM_PAINT && capture.original && capture.showImage) {
+            PAINTSTRUCT paint{};
+            const HDC dc = BeginPaint(hwnd, &paint);
+            const auto colors = nskry::plugin_ui::Colors(nskry::plugin_ui::preferences.theme);
+            FillRect(dc, &imageCanvas, nskry::plugin_ui::Brush(dc, colors.window));
+            const auto& bitmap = capture.translated && !capture.showOriginal ? capture.translated : capture.original;
+            DrawImageTranslation(dc, static_cast<HBITMAP>(bitmap.get()), imageCanvas);
+            EndPaint(hwnd, &paint);
+            return 0;
+        }
         if (message == WM_DPICHANGED) {
             const auto& r = *reinterpret_cast<const RECT*>(lp);
             ::SetWindowPos(hwnd, nullptr, r.left, r.top, r.right - r.left, r.bottom - r.top,
@@ -453,6 +556,11 @@ LRESULT CALLBACK Procedure(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
             move(GetDlgItem(hwnd, 2), 244, height - 72, 100, 26, TRUE);
             move(GetDlgItem(hwnd, 3), 352, height - 72, 110, 26, TRUE);
             move(GetDlgItem(hwnd, 5), 470, height - 72, 110, 26, TRUE);
+            move(GetDlgItem(hwnd, ImageViewId), width - 154, 8, 146, 26, TRUE);
+            move(GetDlgItem(hwnd, OriginalImageId), 8, 97 + packRow, 148, 26, TRUE);
+            move(GetDlgItem(hwnd, CopyImageId), 352, height - 72, 160, 26, TRUE);
+            imageCanvas = {dip(8), dip(126 + packRow), dip(width - 8), dip(height - 78)};
+            InvalidateRect(hwnd, &imageCanvas, FALSE);
             move(statusLabel, 8, height - 38, width - 16, 32, TRUE);
             return 0;
         }
@@ -486,10 +594,29 @@ LRESULT CALLBACK Procedure(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
         if (message == WM_NCDESTROY) {
             if (uiFont) { ::DeleteObject(uiFont); uiFont = nullptr; }
             window = nullptr;
+            capture = {};
+            imageCanvas = {};
             sourceEdit = resultEdit = packEdit = directionChoice = statusLabel = providerChoice = nullptr;
             return DefWindowProcW(hwnd, message, wp, lp);
         }
         if (message == WM_COMMAND) {
+            if (LOWORD(wp) == ImageViewId) {
+                capture.showImage = !capture.showImage;
+                RefreshImageView();
+                return 0;
+            }
+            if (LOWORD(wp) == OriginalImageId) {
+                capture.showOriginal = !capture.showOriginal;
+                RefreshImageView();
+                return 0;
+            }
+            if (LOWORD(wp) == CopyImageId && !task && capture.translated && capture.copyToClipboard) {
+                const bool copied = capture.copyToClipboard(static_cast<HBITMAP>(capture.translated.get())) != 0;
+                SetWindowTextW(statusLabel, copied
+                    ? nskry::plugin_ui::Text(L"Translated image copied.", L"已复制译图。")
+                    : nskry::plugin_ui::Text(L"Could not copy the translated image.", L"无法复制译图。"));
+                return 0;
+            }
             if (LOWORD(wp) == 22 && !task) {
                 const DWORD enabled = SendMessageW(GetDlgItem(hwnd, 22), BM_GETCHECK, 0, 0) == BST_CHECKED;
                 if (enabled &&
@@ -514,6 +641,8 @@ LRESULT CALLBACK Procedure(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
                 // has been edited. Programmatic OCR completion happens while
                 // its task still exists and is not invalidated here.
                 SetWindowTextW(resultEdit, L"");
+                capture.translated.reset();
+                capture.showOriginal = false;
                 RefreshProviderControls();
             }
             if (LOWORD(wp) == 20 && HIWORD(wp) == CBN_SELCHANGE && !task && !starting) {
@@ -593,7 +722,7 @@ void Show(HWND owner) {
     wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
     wc.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_BTNFACE + 1);
     RegisterClassW(&wc);
-    window = CreateWindowExW(0, wc.lpszClassName, nskry::plugin_ui::Text(L"Nskry — Translation (experimental)", L"Nskry — 翻译（实验版）"), WS_OVERLAPPEDWINDOW,
+    window = CreateWindowExW(0, wc.lpszClassName, nskry::plugin_ui::Text(L"Nskry — Translation (experimental)", L"Nskry — 翻译（实验版）"), WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
                              CW_USEDEFAULT, CW_USEDEFAULT, 900, 560, owner, nullptr, module, nullptr);
     if (!window)
         winrt::throw_last_error();
@@ -620,6 +749,9 @@ void Show(HWND owner) {
     child(L"BUTTON", nskry::plugin_ui::Text(L"Copy translation", L"复制译文"), WS_TABSTOP, 3);
     child(L"BUTTON", nskry::plugin_ui::Text(L"Save pack path", L"保存语言包路径"), WS_TABSTOP, 4);
     child(L"BUTTON", nskry::plugin_ui::Text(L"Save text", L"保存译文"), WS_TABSTOP, 5);
+    child(L"BUTTON", nskry::plugin_ui::Text(L"View text", L"查看文本"), WS_TABSTOP, ImageViewId);
+    child(L"BUTTON", nskry::plugin_ui::Text(L"Show original", L"显示原图"), WS_TABSTOP, OriginalImageId);
+    child(L"BUTTON", nskry::plugin_ui::Text(L"Copy translated image", L"复制译图"), WS_TABSTOP, CopyImageId);
     providerChoice = child(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP, 20);
     const auto *firstEngine = hasOfflineEngine
         ? nskry::plugin_ui::Text(L"Offline · English/Chinese", L"离线 · 英文／中文")
@@ -659,7 +791,8 @@ void Show(HWND owner) {
     SetWindowTextW(packEdit, root.c_str());
     if (!sourceEdit || !resultEdit || !packEdit || !directionChoice || !providerChoice || !statusLabel ||
         !GetDlgItem(window, 1) || !GetDlgItem(window, 2) || !GetDlgItem(window, 3) ||
-        !GetDlgItem(window, 4) || !GetDlgItem(window, 5) || !GetDlgItem(window, 21) ||
+        !GetDlgItem(window, 4) || !GetDlgItem(window, 5) || !GetDlgItem(window, ImageViewId) ||
+        !GetDlgItem(window, OriginalImageId) || !GetDlgItem(window, CopyImageId) || !GetDlgItem(window, 21) ||
         !GetDlgItem(window, 22) || !GetDlgItem(window, 23)) {
         DestroyWindow(window);
         winrt::throw_hresult(E_OUTOFMEMORY);
@@ -735,7 +868,9 @@ extern "C" NSKRY_API int32_t NSKRY_CALL nskry_plugin_translate_text_v1(const Nsk
             return NSKRY_TRANSLATION_BUSY;
         }
         const std::wstring copied(request->text, request->textLength);
+        capture = {};
         SetWindowTextW(sourceEdit, copied.c_str());
+        RefreshImageView();
         SendMessageW(directionChoice, CB_SETCURSEL, 0, 0);
         // OCR results are topmost; the translation must not open hidden behind them.
         SetWindowPos(window,
@@ -774,6 +909,7 @@ NSKRY_API void NSKRY_CALL nskry_plugin_execute(const NskryHostContext *context) 
         Show(context->mainHwnd);
         if (task || closing || starting)
             return;
+        capture = {};
         SendMessageW(directionChoice, CB_SETCURSEL, 0, 0);
         SetWindowTextW(sourceEdit, L"");
         SetWindowTextW(resultEdit, L"");
@@ -807,16 +943,24 @@ NSKRY_API void NSKRY_CALL nskry_plugin_execute(const NskryHostContext *context) 
                 L"请安装或启用兼容的 OCR 能力组件，也可以直接粘贴原文。"));
             return;
         }
-        auto copy = std::shared_ptr<void>(CopyImage(context->capturedBitmap, IMAGE_BITMAP, 0, 0, LR_CREATEDIBSECTION),
-                                          [](void *value) { if (value) DeleteObject(value); });
-        if (!copy) winrt::throw_last_error();
-        Start(true, [copy, lease](Task &work) {
+        auto copy = CopyCapture(context->capturedBitmap);
+        auto preview = CopyCapture(context->capturedBitmap);
+        if (!copy || !preview) winrt::throw_last_error();
+        capture.original = std::move(preview);
+        capture.copyToClipboard = context->copyBitmapToClipboard;
+        RefreshImageView();
+        Start(true, [copy, lease, width = bitmap.bmWidth, height = bitmap.bmHeight](Task &work) {
             wchar_t error[256]{};
-            NskryOcrRequestV1 input{sizeof(input), 1, static_cast<HBITMAP>(copy.get()), NSKRY_TRANSLATE_FAST_OCR, &work,
-                [](void *ctx) -> int32_t { return WaitForSingleObject(static_cast<Task*>(ctx)->cancel, 0) == WAIT_OBJECT_0; },
+            struct Recognition { Task& task; LONG width, height; } recognition{work, width, height};
+            NskryOcrRequestV1 input{sizeof(input), 1, static_cast<HBITMAP>(copy.get()), NSKRY_TRANSLATE_FAST_OCR, &recognition,
+                [](void *ctx) -> int32_t {
+                    return WaitForSingleObject(static_cast<Recognition*>(ctx)->task.cancel, 0) == WAIT_OBJECT_0;
+                },
                 [](void *ctx, const NskryOcrLayoutV1 *out) -> int32_t {
                     if (!nskry::ocr_client::Valid(out) || out->length > MaxTextUnits) return 0;
-                    static_cast<Task*>(ctx)->result.assign(out->text, out->length);
+                    auto& request = *static_cast<Recognition*>(ctx);
+                    request.task.result.assign(out->text, out->length);
+                    request.task.spans = ImageTextSpans(*out, request.width, request.height);
                     return 1;
                 }, error, 256, 0};
             const auto status = lease->api.recognize(&input);

@@ -84,23 +84,49 @@ void CALLBACK RejectUpload(HWND, UINT, UINT_PTR, DWORD) {
 }
 HBITMAP SyntheticScreenshot() {
     HDC screen = GetDC(nullptr), dc = CreateCompatibleDC(screen);
-    HBITMAP bitmap = CreateCompatibleBitmap(screen, 480, 100);
+    HBITMAP bitmap = CreateCompatibleBitmap(screen, 480, 120);
     auto old = SelectObject(dc, bitmap);
-    RECT area{0, 0, 480, 100};
+    RECT area{0, 0, 480, 120};
     FillRect(dc, &area, static_cast<HBRUSH>(GetStockObject(WHITE_BRUSH)));
+    RECT secondRow{0, 58, 480, 120};
+    SetDCBrushColor(dc, RGB(235, 242, 252));
+    FillRect(dc, &secondRow, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
     SetTextColor(dc, RGB(0, 0, 0));
-    SetBkColor(dc, RGB(255, 255, 255));
+    SetBkMode(dc, TRANSPARENT);
     HFONT font =
         CreateFontW(32, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
                     CLIP_DEFAULT_PRECIS, DEFAULT_QUALITY, DEFAULT_PITCH, L"Segoe UI");
     auto oldFont = SelectObject(dc, font);
-    TextOutW(dc, 10, 20, L"Hello world", 11);
+    TextOutW(dc, 10, 15, L"Hello world", 11);
+    TextOutW(dc, 10, 69, L"Good morning", 12);
     SelectObject(dc, oldFont);
     DeleteObject(font);
     SelectObject(dc, old);
     DeleteDC(dc);
     ReleaseDC(nullptr, screen);
     return bitmap;
+}
+bool copiedImage{};
+int32_t CopyTranslatedImage(HBITMAP translated) {
+    HBITMAP original = SyntheticScreenshot();
+    HDC first = CreateCompatibleDC(nullptr), second = CreateCompatibleDC(nullptr);
+    const auto oldOriginal = SelectObject(first, original), oldTranslated = SelectObject(second, translated);
+    BITMAP size{};
+    bool exactSize = GetObjectW(translated, sizeof(size), &size) && size.bmWidth == 480 && size.bmHeight == 120;
+    const auto different = [&](int top, int bottom) {
+        for (int y = top; y < bottom; y += 2)
+            for (int x = 8; x < 208; x += 2)
+                if (GetPixel(first, x, y) != GetPixel(second, x, y)) return true;
+        return false;
+    };
+    copiedImage = exactSize && different(15, 48) && different(69, 103) &&
+        GetPixel(second, 479, 12) == RGB(255, 255, 255) && GetPixel(second, 479, 118) == RGB(235, 242, 252);
+    SelectObject(first, oldOriginal);
+    SelectObject(second, oldTranslated);
+    DeleteObject(original);
+    DeleteDC(first);
+    DeleteDC(second);
+    return copiedImage;
 }
 int wmain(int argc, wchar_t **argv) {
     if (argc != 2 && argc != 3 && argc != 4)
@@ -290,6 +316,7 @@ int wmain(int argc, wchar_t **argv) {
         HBITMAP bitmap = SyntheticScreenshot();
         NskryHostContext context{sizeof(context), NSKRY_PLUGIN_API_VERSION};
         context.capturedBitmap = bitmap;
+        context.copyBitmapToClipboard = CopyTranslatedImage;
         if (execute)
             execute(&context);
         SendMessageW(window, WM_COMMAND, 2, 0); // Cancel recognition: no automatic translation may follow.
@@ -307,6 +334,16 @@ int wmain(int argc, wchar_t **argv) {
             wchar_t automatic[2048]{};
             GetWindowTextW(GetDlgItem(window, 11), automatic, 2048);
             ok = automatic[0] && SendMessageW(GetDlgItem(window, 13), CB_GETCURSEL, 0, 0) == 0 && ok;
+            const HWND compare = GetDlgItem(window, 27), copyImage = GetDlgItem(window, 28);
+            ok = IsWindowVisible(compare) && IsWindowVisible(copyImage) && IsWindowEnabled(copyImage) && ok;
+            SendMessageW(window, WM_COMMAND, 27, 0);
+            ok = !IsWindowEnabled(copyImage) && ok;
+            SendMessageW(window, WM_COMMAND, 27, 0);
+            SendMessageW(window, WM_COMMAND, 28, 0);
+            ok = copiedImage && ok;
+            SendMessageW(window, WM_COMMAND, 26, 0);
+            ok = IsWindowVisible(GetDlgItem(window, 11)) && !IsWindowVisible(copyImage) && ok;
+            checkpoint("two-row screenshot translation and original/text switches");
             // OCR handoff accepts a copied, length-delimited source, detects zh→en,
             // and starts immediately, without clicking the Translate button.
             std::wstring chinese = L"请不要关闭应用程序。";

@@ -6,6 +6,7 @@
 #include <gdiplus.h>
 #include <iostream>
 #include <thread>
+#include <vector>
 
 namespace {
 
@@ -64,6 +65,61 @@ bool InClient(HWND parent, HWND child) {
     ::MapWindowPoints(nullptr, parent, reinterpret_cast<POINT*>(&bounds), 2);
     return bounds.left >= 0 && bounds.top >= 0 && bounds.right <= client.right && bounds.bottom <= client.bottom;
 }
+bool VerifySelectionSync(HWND result, HWND edit, const std::wstring& text) {
+    const auto start = text.find(L"Nskry");
+    if (start == text.npos) return false;
+    RECT image{};
+    ::GetWindowRect(edit, &image);
+    ::MapWindowPoints(nullptr, result, reinterpret_cast<POINT*>(&image), 2);
+    const int width = (std::max)(0L, image.left - 12);
+    RECT client{};
+    ::GetClientRect(result, &client);
+    const int y = client.bottom / 2 - 52;
+    constexpr int height = 60;
+    if (width < 1 || y < 0) return false;
+    const auto snapshot = [&](std::vector<DWORD>& pixels) {
+        pixels.resize(width * height);
+        BITMAPINFO format{};
+        format.bmiHeader = {sizeof(BITMAPINFOHEADER), width, -height, 1, 32, BI_RGB};
+        void* bits{};
+        HDC dc = ::GetDC(result);
+        HDC memory = dc ? ::CreateCompatibleDC(dc) : nullptr;
+        HBITMAP bitmap = memory ? ::CreateDIBSection(memory, &format, DIB_RGB_COLORS, &bits, nullptr, 0) : nullptr;
+        const auto old = bitmap ? ::SelectObject(memory, bitmap) : nullptr;
+        const bool copied = old && old != HGDI_ERROR &&
+            ::BitBlt(memory, 0, 0, width, height, dc, 0, y, SRCCOPY);
+        if (copied) {
+            ::GdiFlush();
+            std::copy_n(static_cast<DWORD*>(bits), pixels.size(), pixels.begin());
+        }
+        if (old && old != HGDI_ERROR) ::SelectObject(memory, old);
+        if (bitmap) ::DeleteObject(bitmap);
+        if (memory) ::DeleteDC(memory);
+        if (dc) ::ReleaseDC(result, dc);
+        return copied;
+    };
+    ::SendMessageW(edit, EM_SETSEL, 0, 0);
+    ::UpdateWindow(result);
+    std::vector<DWORD> before, after;
+    if (!snapshot(before)) return false;
+    ::SendMessageW(edit, EM_SETSEL, start, start + 5);
+    ::UpdateWindow(result);
+    if (!snapshot(after)) return false;
+    POINT location{};
+    for (size_t index = 0; index < before.size(); ++index) {
+        if ((before[index] & 0xffffff) == (after[index] & 0xffffff)) continue;
+        location = {LONG(index % width), LONG(y + index / width)};
+        break;
+    }
+    if (!location.y) return false;
+    ::SendMessageW(edit, EM_SETSEL, 0, 0);
+    const LPARAM point = MAKELPARAM(location.x, location.y);
+    ::SendMessageW(result, WM_LBUTTONDOWN, MK_LBUTTON, point);
+    ::SendMessageW(result, WM_LBUTTONUP, 0, point);
+    DWORD begin{}, end{};
+    ::SendMessageW(edit, EM_GETSEL, WPARAM(&begin), LPARAM(&end));
+    return begin == start && end == start + 5;
+}
 bool Workflow(HWND& result, std::wstring& text, bool missingEngine) {
     const auto checkpoint = [&](bool valid, const char *stage) {
         if (!valid) {
@@ -87,6 +143,8 @@ bool Workflow(HWND& result, std::wstring& text, bool missingEngine) {
     ::SendMessageW(result, WM_COMMAND, 1010, 0); // Accurate -> Fast.
     result = WaitForResult(text);
     if (!checkpoint(result && text.find(L"Nskry") != std::wstring::npos, "fast mode")) return false;
+    plainText = ::FindWindowExW(result, nullptr, L"EDIT", nullptr);
+    if (!checkpoint(VerifySelectionSync(result, plainText, text), "bidirectional selection highlight")) return false;
     if (missingEngine) return true;
     ::SendMessageW(result, WM_COMMAND, 1010, 0); // Fast -> Accurate.
     result = WaitForResult(text);

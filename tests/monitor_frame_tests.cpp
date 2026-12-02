@@ -28,9 +28,17 @@ struct MonitorFrameTestAccess {
             valid &= ::IntersectRect(&intersection, &client, &item.rect) &&
                      ::EqualRect(&intersection, &item.rect);
         }
-        window.m_annotationEngine.SetTool(ToolType::Mosaic);
         RECT owner{};
         ::GetClientRect(window.m_hwnd, &owner);
+        window.m_annotationEngine.SetTool(ToolType::Rect);
+        window.BuildToolbar(owner.right, owner.bottom);
+        for (ToolType shape : AnnotationShapeTools) {
+            const auto choice = std::find_if(window.m_toolbarItems.begin(), window.m_toolbarItems.end(),
+                [shape](const auto& item) { return item.action == AnnotationAction::ChooseShape && item.tool == shape; });
+            valid &= choice != window.m_toolbarItems.end() && !::IsRectEmpty(&choice->rect) &&
+                     choice->selected == (shape == ToolType::Rect);
+        }
+        window.m_annotationEngine.SetTool(ToolType::Mosaic);
         window.BuildToolbar(owner.right, owner.bottom);
         const HWND slider = ::FindWindowExW(window.m_hwndToolbar, nullptr, TRACKBAR_CLASSW, nullptr);
         if (slider) {

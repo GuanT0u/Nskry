@@ -930,19 +930,8 @@ void PinWindow::OnLButtonDown(int x, int y) {
                 return;
             }
 
-            if (item.action == AnnotationAction::ShapeMenu) {
-                const auto shape = ChooseAnnotationShape(m_hwnd, m_hwnd, item.rect, m_annotationEngine.GetTool());
-                if (shape) {
-                    m_annotationEngine.SetTool(*shape);
-                    RECT rc{}; ::GetClientRect(m_hwnd, &rc);
-                    BuildPinToolbar(rc.right, rc.bottom);
-                    ::InvalidateRect(m_hwnd, nullptr, FALSE);
-                }
-                return;
-            }
-
             if (item.tool != ToolType::None) {
-                if (m_annotationEngine.GetTool() == item.tool) {
+                if (item.action != AnnotationAction::ChooseShape && m_annotationEngine.GetTool() == item.tool) {
                     m_annotationEngine.SetTool(ToolType::None);
                 } else {
                     m_annotationEngine.SetTool(item.tool);

@@ -599,16 +599,11 @@ void SelectionWindow::ActivateToolbarItem(ToolbarItem item) {
         ::InvalidateRect(m_hwnd, nullptr, FALSE);
         return;
 
-    case ToolbarItemType::ShapeMenu: {
-        m_toolbarTooltip.Hide();
-        const auto shape = ChooseAnnotationShape(m_hwnd, m_hwnd, item.rect, m_annotationEngine.GetTool());
-        if (shape) {
-            m_annotationEngine.SetTool(*shape);
-            BuildToolbar(m_finalRect);
-            ::InvalidateRect(m_hwnd, nullptr, FALSE);
-        }
+    case ToolbarItemType::ChooseShape:
+        m_annotationEngine.SetTool(item.tool);
+        BuildToolbar(m_finalRect);
+        ::InvalidateRect(m_hwnd, nullptr, FALSE);
         return;
-    }
 
     case ToolbarItemType::MosaicStrength:
         m_mosaicSlider.Focus();
@@ -833,19 +828,22 @@ void SelectionWindow::BuildToolbar(RECT selRect) {
         item.label = UiText(L"Mosaic strength", L"马赛克强度");
         place(std::move(item), dip(kMosaicSliderWidth));
     } else if (m_annotationEngine.GetTool() != ToolType::None) {
+        if (IsShapeTool(m_annotationEngine.GetTool())) {
+            for (ToolType shape : AnnotationShapeTools) {
+                ToolbarItem item;
+                item.type = ToolbarItemType::ChooseShape;
+                item.tool = shape;
+                item.label = AnnotationShapeLabel(shape);
+                item.selected = m_annotationEngine.GetTool() == shape;
+                place(std::move(item), dip(32));
+            }
+        }
         for (int width : {2, 4, 8}) {
             ToolbarItem item;
             item.type = ToolbarItemType::WidthChoice;
             item.widthVal = width;
             item.label = std::to_wstring(width);
             item.selected = m_annotationEngine.GetStrokeWidth() == width;
-            place(std::move(item), dip(32));
-        }
-        if (IsShapeTool(m_annotationEngine.GetTool())) {
-            ToolbarItem item;
-            item.type = ToolbarItemType::ShapeMenu;
-            item.tool = m_annotationEngine.GetTool();
-            item.label = ChangeShapeLabel(item.tool);
             place(std::move(item), dip(32));
         }
         COLORREF colors[] = {
@@ -873,7 +871,7 @@ void SelectionWindow::BuildToolbar(RECT selRect) {
     if (restoreFocus) {
         const auto match = std::find_if(m_toolbarItems.begin(), m_toolbarItems.end(), [&](const ToolbarItem &item) {
             return item.type == focused.type && item.action == focused.action &&
-                   (item.type == ToolbarItemType::ShapeMenu || item.tool == focused.tool) && item.pluginId == focused.pluginId &&
+                   item.tool == focused.tool && item.pluginId == focused.pluginId &&
                    item.pluginActionId == focused.pluginActionId && item.widthVal == focused.widthVal &&
                    item.color == focused.color;
         });
@@ -992,7 +990,7 @@ void SelectionWindow::DrawToolbar(HDC hdc) {
             if (item.pluginIcon)
                 DrawPluginToolbarIcon(hdc, item.rect, *item.pluginIcon, m_toolbarDpi, palette.text);
             else if (item.Icon() != EditorIcon::None)
-                DrawCenteredEditorIcon(hdc, item.rect, item.Icon(), m_toolbarDpi, foreground, item.type == ToolbarItemType::ShapeMenu);
+                DrawCenteredEditorIcon(hdc, item.rect, item.Icon(), m_toolbarDpi, foreground);
             else if (item.type == ToolbarItemType::MosaicStrength)
                 MosaicStrengthSlider::DrawLabel(hdc, item.rect, m_toolbarDpi, foreground);
             else {

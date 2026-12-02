@@ -17,6 +17,14 @@ or run by the plugin.
 Independent API2 plugin. Select a screenshot, a pinned image, a monitor's static
 frame, or an editor subregion and choose Translation. OCR runs locally,
 then translation starts automatically (online mode requires upload confirmation).
+The screenshot toolbar and the **Translate a selected region** shortcut open
+the image view. With layout OCR, the plugin covers each recognized text span
+using a color sampled from its surroundings and fits the translation in the
+same region. Use **Show original** to compare, **Copy translated image** to
+copy the composite, or **View text** to review or edit the recognized text.
+The compatibility option for text-only OCR opens the text view. Online image
+translation can send the spans as separate text requests after confirmation.
+
 Auto chooses English→Chinese or Chinese→English
 using a bounded script-based rule; mixed text uses the dominant supported script.
 It is not a universal language classifier (other Latin-alphabet languages can be

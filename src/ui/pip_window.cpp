@@ -1293,19 +1293,8 @@ LRESULT PipWindow::HandleToolbarMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
                     return 0;
                 }
 
-                if (item.action == AnnotationAction::ShapeMenu) {
-                    const auto shape = ChooseAnnotationShape(m_hwnd, hwnd, item.rect, m_annotationEngine.GetTool());
-                    if (shape) {
-                        m_annotationEngine.SetTool(*shape);
-                        RECT rc{}; ::GetClientRect(m_hwnd, &rc);
-                        BuildToolbar(rc.right, rc.bottom);
-                        UpdateOverlayFromEngine();
-                    }
-                    return 0;
-                }
-
                 if (item.tool != ToolType::None) {
-                    if (m_annotationEngine.GetTool() == item.tool) {
+                    if (item.action != AnnotationAction::ChooseShape && m_annotationEngine.GetTool() == item.tool) {
                         m_annotationEngine.SetTool(ToolType::None);
                     } else {
                         m_annotationEngine.SetTool(item.tool);

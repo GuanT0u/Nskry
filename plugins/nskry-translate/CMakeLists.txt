@@ -1,4 +1,4 @@
-add_library(nskry_translate SHARED src/nskry_translate.cpp src/offline_process.cpp src/worker_reply.cpp src/online_translation.cpp
+add_library(nskry_translate SHARED src/nskry_translate.cpp src/image_translation.cpp src/offline_process.cpp src/worker_reply.cpp src/online_translation.cpp
     src/translation_http.cpp src/online_config.cpp src/online_settings.cpp)
 target_link_libraries(nskry_translate PRIVATE nskry_json)
 target_include_directories(nskry_translate PRIVATE "${CMAKE_SOURCE_DIR}/sdk" "${CMAKE_SOURCE_DIR}/src")

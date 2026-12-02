@@ -112,7 +112,7 @@ private:
         Action,        // Copy, Save, Pin, PiP
         ToolToggle,    // Arrow, Pen, Mosaic, Text
         ToggleShapes,
-        ShapeMenu,
+        ChooseShape,
         MosaicStrength,
         Undo,
         Redo,

@@ -4,7 +4,7 @@
 #include "ui/editor_icons.h"
 
 namespace nskry {
-enum class AnnotationAction { SelectTool, Separator, Done, Cancel, Undo, Redo, Width, Color, Copy, Save, ToggleShapes, ShapeMenu, MosaicStrength };
+enum class AnnotationAction { SelectTool, Separator, Done, Cancel, Undo, Redo, Width, Color, Copy, Save, ToggleShapes, ChooseShape, MosaicStrength };
 
 struct AnnotationToolbarItem {
     RECT rect{};
@@ -60,6 +60,13 @@ inline std::vector<AnnotationToolbarItem> BuildAnnotationToolbarItems(const Anno
         return items;
     }
 
+    if (IsShapeTool(engine.GetTool())) {
+        for (ToolType shape : AnnotationShapeTools) {
+            AnnotationToolbarItem item{{}, shape, Action::ChooseShape, AnnotationShapeLabel(shape)};
+            item.selected = engine.GetTool() == shape;
+            items.push_back(item);
+        }
+    }
     constexpr int widths[] = {2, 4, 8};
     constexpr const wchar_t* labels[] = {L"2", L"4", L"8"};
     for (size_t i = 0; i < std::size(widths); ++i) {
@@ -67,8 +74,6 @@ inline std::vector<AnnotationToolbarItem> BuildAnnotationToolbarItems(const Anno
         item.selected = engine.GetStrokeWidth() == widths[i];
         items.push_back(item);
     }
-    if (IsShapeTool(engine.GetTool()))
-        items.push_back({{}, engine.GetTool(), Action::ShapeMenu, ChangeShapeLabel(engine.GetTool())});
     constexpr COLORREF colors[] = {RGB(255,59,48), RGB(255,149,0), RGB(255,204,0), RGB(52,199,89),
                                    RGB(0,122,255), RGB(175,82,222), RGB(240,240,245), RGB(30,30,35)};
     for (COLORREF color : colors) {

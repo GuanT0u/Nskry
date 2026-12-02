@@ -219,10 +219,20 @@ std::vector<std::wstring> SplitFreeOnlineText(std::wstring_view source) {
 }
 
 std::wstring RunOnline(Provider provider, const OnlineConfig &config, std::wstring_view source,
-                       bool toChinese, HANDLE cancel) {
+                       bool toChinese, HANDLE cancel, bool preserveImageRows) {
     const auto deadline = GetTickCount64() + TaskTimeoutMs;
-    const auto parts = provider == Provider::MyMemory ? SplitFreeOnlineText(source)
-                                                      : std::vector<std::wstring>{std::wstring(source)};
+    auto parts = provider == Provider::MyMemory ? SplitFreeOnlineText(source)
+                                                 : std::vector<std::wstring>{std::wstring(source)};
+    if (preserveImageRows && provider != Provider::MyMemory) {
+        parts.clear();
+        for (size_t start = 0; start < source.size();) {
+            const size_t end = source.find(L"\r\n", start);
+            parts.emplace_back(source.substr(start, end == source.npos ? end : end - start));
+            if (end == source.npos) break;
+            parts.emplace_back(L"\r\n");
+            start = end + 2;
+        }
+    }
     std::wstring output;
     for (const auto &part : parts) {
         if (part.find_first_not_of(L" \t\r\n") == part.npos) {
@@ -235,6 +245,10 @@ std::wstring RunOnline(Provider provider, const OnlineConfig &config, std::wstri
         const auto request = BuildOnlineRequest(provider, config, part, toChinese);
         const auto reply = FetchTranslation(request, cancel, unsigned(deadline - now));
         auto translated = ParseOnlineReply(provider, reply);
+        if (preserveImageRows) {
+            std::replace(translated.begin(), translated.end(), L'\r', L' ');
+            std::replace(translated.begin(), translated.end(), L'\n', L' ');
+        }
         if (!output.empty() && output.back() != L'\r' && output.back() != L'\n' && !toChinese)
             output += L' ';
         if (output.size() + translated.size() > MaxReplyBytes / sizeof(wchar_t))

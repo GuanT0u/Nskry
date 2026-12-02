@@ -20,6 +20,8 @@ extern "C" NSKRY_API int32_t NSKRY_CALL nskry_plugin_configure_input_v2(const Ns
 #include <wincodec.h>
 #include <wrl/client.h>
 
+static constexpr UINT OcrTextSelectionChanged = WM_APP + 0x4B3;
+
 static LRESULT CALLBACK OcrInputRelay(HWND window,UINT message,WPARAM key,LPARAM flags,UINT_PTR id,DWORD_PTR parent) {
     if(message==WM_KEYDOWN || message==WM_SYSKEYDOWN) {
         const bool copy=nskry::input::PluginMatches(L"copy",L"Ctrl+C",UINT(key)) ||
@@ -30,7 +32,12 @@ static LRESULT CALLBACK OcrInputRelay(HWND window,UINT message,WPARAM key,LPARAM
         }
     }
     if(message==WM_NCDESTROY)RemoveWindowSubclass(window,OcrInputRelay,id);
-    return DefSubclassProc(window,message,key,flags);
+    const auto result = DefSubclassProc(window,message,key,flags);
+    if (id == 2 && (message == WM_LBUTTONDOWN || message == WM_LBUTTONUP || message == WM_LBUTTONDBLCLK ||
+                   (message == WM_MOUSEMOVE && (key & MK_LBUTTON)) || message == WM_TIMER ||
+                   message == WM_KEYDOWN || message == WM_SYSKEYDOWN || message == WM_CHAR || message == EM_SETSEL))
+        ::SendMessageW(HWND(parent), OcrTextSelectionChanged, 0, 0);
+    return result;
 }
 #include <algorithm>
 #include <array>
@@ -96,6 +103,7 @@ struct OcrJobResult {
     std::wstring error;
     OcrFailure failure = OcrFailure::Unknown;
     std::vector<WordBox> words;
+    std::vector<std::pair<uint32_t, uint32_t>> wordRanges;
     std::vector<RECT> lineHighlights;
     OcrEngineKind engine{OcrEngineKind::Fast};
     int32_t (*copyBitmapToClipboard)(HBITMAP){};
@@ -209,6 +217,7 @@ void ProcessRequests(std::unique_ptr<OcrRequest> request) {
                     for (uint32_t i = 0; i < out->wordCount; ++i) {
                         const auto &w = out->words[i];
                         r.words.push_back({w.bounds, r.text.substr(w.offset, w.length), w.line, w.joinPrevious != 0});
+                        r.wordRanges.emplace_back(w.offset, w.offset + w.length);
                     }
                     return 1;
                 }, error, 256, request->generation};
@@ -216,6 +225,7 @@ void ProcessRequests(std::unique_ptr<OcrRequest> request) {
             if (status != NSKRY_OCR_OK) {
                 result->text.clear();
                 result->words.clear();
+                result->wordRanges.clear();
                 result->lineHighlights.clear();
                 result->error = error[0] ? error : nskry::ocr_client::Message(status);
                 if (status == NSKRY_OCR_LANGUAGE) result->failure = OcrFailure::LanguageMissing;
@@ -471,7 +481,7 @@ private:
             m_engineButton = Button(m_result->engine == OcrEngineKind::Accurate ? nskry::plugin_ui::Text(L"Fast OCR", L"快速识别") : nskry::plugin_ui::Text(L"Accurate OCR", L"精确识别"), kEngineId);
         m_textEdit = ::CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", !m_result->error.empty() ? m_result->error.c_str() : !m_result->text.empty() ? m_result->text.c_str() :
             nskry::plugin_ui::Text(L"No text found. Try a different region.", L"未找到文字，请尝试重新框选。"),
-            WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_MULTILINE | ES_AUTOVSCROLL | ES_READONLY | WS_VSCROLL,
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_MULTILINE | ES_AUTOVSCROLL | ES_READONLY | ES_NOHIDESEL | WS_VSCROLL,
             0, 0, 1, 1, m_hwnd, nullptr, nullptr, nullptr);
         for (HWND child : { m_zoomOutButton, m_zoomInButton, m_scaleLabel, m_highlightButton, m_editButton,
                             m_copyButton, m_saveButton, m_rotateButton, m_engineButton, m_translateButton, m_textEdit, m_copyTextButton, m_textLabel })
@@ -553,8 +563,7 @@ private:
         return { cx - width / 2, cy - height / 2, cx - width / 2 + width, cy - height / 2 + height };
     }
 
-    RECT ToClientRect(const RECT& source) const {
-        const RECT preview = PreviewRect();
+    RECT ToClientRect(const RECT& source, const RECT& preview) const {
         if (preview.right <= preview.left || m_result->width <= 0 || m_result->height <= 0) return {};
         const double sx = static_cast<double>(preview.right - preview.left) / m_result->width;
         const double sy = static_cast<double>(preview.bottom - preview.top) / m_result->height;
@@ -596,7 +605,7 @@ private:
                 ::FillRect(overlay, &pixel, brush);
                 ::DeleteObject(brush);
                 for (const auto &source : rects) {
-                    const auto rect = ToClientRect(source);
+                    const auto rect = ToClientRect(source, preview);
                     if (rect.right <= rect.left || rect.bottom <= rect.top) continue;
                     const BLENDFUNCTION blend{AC_SRC_OVER,0,alpha,0};
                     ::AlphaBlend(dc, rect.left, rect.top, rect.right-rect.left, rect.bottom-rect.top,
@@ -604,7 +613,7 @@ private:
                 }
             };
             if (m_highlights) fillRects(m_result->lineHighlights, RGB(63,156,255), 48);
-            fillRects(nskry::ocr::SelectionRects(m_result->words, m_selected), ::GetSysColor(COLOR_HIGHLIGHT), 118);
+            fillRects(m_selectionRects, ::GetSysColor(COLOR_HIGHLIGHT), 118);
             ::SelectObject(overlay, previous);
         }
         if (pixelBitmap) ::DeleteObject(pixelBitmap);
@@ -616,34 +625,128 @@ private:
         ::DrawTextW(dc, hint, -1, &hintArea, DT_SINGLELINE | DT_END_ELLIPSIS | DT_VCENTER);
     }
 
-    void UpdateSelection(POINT first, POINT last) {
-        const auto wordAt = [&](POINT point) -> size_t {
-            for (size_t index = 0; index < m_result->words.size(); ++index) {
-                RECT word = ToClientRect(m_result->words[index].rect);
-                ::InflateRect(&word, 3, 3);
-                if (::PtInRect(&word, point)) return index;
+    static constexpr size_t NoWord = static_cast<size_t>(-1);
+
+    size_t WordAt(POINT point, bool nearest) const {
+        size_t best = NoWord;
+        double bestDistance = 0;
+        const RECT preview = PreviewRect();
+        for (size_t index = 0; index < m_result->words.size(); ++index) {
+            RECT word = ToClientRect(m_result->words[index].rect, preview);
+            if (::IsRectEmpty(&word)) continue;
+            ::InflateRect(&word, 3, 3);
+            if (::PtInRect(&word, point)) return index;
+            if (nearest) {
+                const double dx = point.x - std::clamp(point.x, word.left, word.right);
+                const double dy = point.y - std::clamp(point.y, word.top, word.bottom);
+                const double distance = dx * dx + 4 * dy * dy;
+                if (best == NoWord || distance < bestDistance) {
+                    best = index;
+                    bestDistance = distance;
+                }
             }
-            return static_cast<size_t>(-1);
-        };
-        const size_t firstWord = wordAt(first), lastWord = wordAt(last);
-        m_selected.clear();
-        if (firstWord == static_cast<size_t>(-1) || lastWord == static_cast<size_t>(-1)) return;
-        const size_t begin = (std::min)(firstWord, lastWord), end = (std::max)(firstWord, lastWord);
-        for (size_t index = begin; index <= end; ++index) m_selected.push_back(index);
+        }
+        return best;
+    }
+
+    bool VerticalWord(size_t word) const {
+        const auto& line = m_result->lineHighlights[m_result->words[word].line];
+        return line.bottom - line.top > 1.55 * (line.right - line.left);
+    }
+
+    DWORD ImageCaret(size_t word, POINT point) const {
+        const auto [begin, end] = m_result->wordRanges[word];
+        const auto bounds = ToClientRect(m_result->words[word].rect, PreviewRect());
+        const bool vertical = VerticalWord(word);
+        const LONG first = vertical ? bounds.top : bounds.left;
+        const LONG last = vertical ? bounds.bottom : bounds.right;
+        const LONG position = vertical ? point.y : point.x;
+        const DWORD offset = last > first
+            ? begin + ::MulDiv(std::clamp(position, first, last) - first, end - begin, last - first)
+            : begin;
+        // An image selection cannot leave half of a UTF-16 surrogate pair selected.
+        return (offset > begin && offset < end && m_result->text[offset] >= 0xdc00 &&
+                m_result->text[offset] <= 0xdfff) ? offset - 1 : offset;
+    }
+
+    void UpdateImageDrag(POINT point) {
+        if (point.x == m_dragStart.x && point.y == m_dragStart.y) {
+            const auto [begin, end] = m_result->wordRanges[m_dragWord];
+            WriteTextSelection(begin, end);
+        } else if (const auto last = WordAt(point, true); last != NoWord) {
+            const DWORD firstCaret = ImageCaret(m_dragWord, m_dragStart), lastCaret = ImageCaret(last, point);
+            WriteTextSelection((std::min)(firstCaret, lastCaret), (std::max)(firstCaret, lastCaret));
+        }
+        ::SendMessageW(m_textEdit, EM_SCROLLCARET, 0, 0);
+    }
+
+    void WriteTextSelection(DWORD begin, DWORD end) {
+        if (m_textSelection != std::pair{begin, end}) {
+            m_writingTextSelection = true;
+            ::SendMessageW(m_textEdit, EM_SETSEL, begin, end);
+            m_writingTextSelection = false;
+        }
+        SetSelection(begin, end);
+    }
+
+    void ReadTextSelection() {
+        if (m_writingTextSelection) return;
+        DWORD begin{}, end{};
+        ::SendMessageW(m_textEdit, EM_GETSEL, reinterpret_cast<WPARAM>(&begin), reinterpret_cast<LPARAM>(&end));
+        if (m_textSelection == std::pair{begin, end}) return;
+        const bool beginningMoved = begin != m_textSelection.first;
+        SetSelection(begin, end);
+        if (m_selectionRects.empty()) return;
+        const auto& source = beginningMoved ? m_selectionRects.front() : m_selectionRects.back();
+        const RECT highlight = ToClientRect(source, PreviewRect());
+        const RECT canvas = CanvasRect();
+        RECT visible{};
+        if (!::IsRectEmpty(&highlight) && !::IntersectRect(&visible, &highlight, &canvas)) {
+            Pan((canvas.left + canvas.right - highlight.left - highlight.right) / 2.0,
+                (canvas.top + canvas.bottom - highlight.top - highlight.bottom) / 2.0);
+        }
+    }
+
+    LONG SelectionEdge(size_t word, DWORD offset) const {
+        const auto& rect = m_result->words[word].rect;
+        const auto [begin, end] = m_result->wordRanges[word];
+        if (VerticalWord(word))
+            return rect.top + ::MulDiv(offset - begin, rect.bottom - rect.top, end - begin);
+        return rect.left + ::MulDiv(offset - begin, rect.right - rect.left, end - begin);
+    }
+
+    void SetSelection(DWORD begin, DWORD end) {
+        if (m_textSelection == std::pair{begin, end}) return;
+        m_textSelection = {begin, end};
+        m_selectionRects.clear();
+        if (begin < end) {
+            const auto& ranges = m_result->wordRanges;
+            const auto first = std::upper_bound(ranges.begin(), ranges.end(), begin,
+                [](DWORD offset, const auto& range) { return offset < range.second; });
+            std::vector<size_t> selected;
+            for (auto it = first; it != ranges.end() && it->first < end; ++it)
+                selected.push_back(static_cast<size_t>(it - ranges.begin()));
+            if (!selected.empty()) {
+                m_selectionRects = nskry::ocr::SelectionRects(m_result->words, selected);
+                const auto top = selected.front(), bottom = selected.back();
+                if (begin > ranges[top].first) {
+                    auto& rect = m_selectionRects.front();
+                    (VerticalWord(top) ? rect.top : rect.left) = SelectionEdge(top, begin);
+                }
+                if (end < ranges[bottom].second) {
+                    auto& rect = m_selectionRects.back();
+                    (VerticalWord(bottom) ? rect.bottom : rect.right) = SelectionEdge(bottom, end);
+                }
+            }
+        }
+        const RECT canvas = CanvasRect();
+        ::InvalidateRect(m_hwnd, &canvas, FALSE);
     }
 
     void CopySelected() {
-        std::wstring text;
-        size_t previousLine = static_cast<size_t>(-1);
-        for (const size_t index : m_selected) {
-            if (!text.empty()) {
-                if (m_result->words[index].line != previousLine) text += L"\r\n";
-                else if (!m_result->words[index].joinPrevious) text += L" ";
-            }
-            text += m_result->words[index].text;
-            previousLine = m_result->words[index].line;
-        }
-        if (!text.empty()) CopyTextToClipboard(m_hwnd, text);
+        const auto [begin, end] = m_textSelection;
+        if (begin < end && end <= m_result->text.size())
+            CopyTextToClipboard(m_hwnd, m_result->text.substr(begin, end - begin));
     }
 
     void UpdateScaleLabel() {
@@ -678,6 +781,7 @@ private:
     LRESULT HandleMessage(UINT message, WPARAM wp, LPARAM lp) {
         switch (message) {
         case WM_CREATE: CreateControls(); return 0;
+        case OcrTextSelectionChanged: ReadTextSelection(); return 0;
         case WM_ACTIVATE:
             UpdateTranslationButton();
             break;
@@ -786,43 +890,36 @@ private:
             else if(nskry::input::PluginMatches(L"zoom",L"Wheel",0,nskry::input::Kind::Wheel)) ZoomAt(point, delta > 0 ? 1.12 : 1.0 / 1.12);
             return 0;
         }
-        case WM_LBUTTONDOWN:
+        case WM_LBUTTONDOWN: {
             if (!m_result->error.empty()) break;
-            { const RECT image = PreviewRect(); const POINT point{ GET_X_LPARAM(lp), GET_Y_LPARAM(lp) };
-              if (!::PtInRect(&image, point)) break; }
+            const RECT image = PreviewRect();
+            const RECT canvas = CanvasRect();
+            const POINT point{ GET_X_LPARAM(lp), GET_Y_LPARAM(lp) };
+            if (!::PtInRect(&image, point) || !::PtInRect(&canvas, point)) break;
             ::SetFocus(m_hwnd);
-            m_dragSelecting = true;
-            m_dragStart = { GET_X_LPARAM(lp), GET_Y_LPARAM(lp) };
-            m_dragCurrent = m_dragStart;
-            m_selected.clear();
-            ::SetCapture(m_hwnd);
+            m_dragWord = WordAt(point, false);
+            if (m_dragWord != NoWord) {
+                m_dragStart = point;
+                UpdateImageDrag(point);
+                ::SetCapture(m_hwnd);
+            } else WriteTextSelection(m_textSelection.second, m_textSelection.second);
             return 0;
+        }
         case WM_MOUSEMOVE:
-            if (m_dragSelecting) {
-                m_dragCurrent = { GET_X_LPARAM(lp), GET_Y_LPARAM(lp) };
-                UpdateSelection(m_dragStart, m_dragCurrent);
-                ::InvalidateRect(m_hwnd, nullptr, FALSE);
+            if (m_dragWord != NoWord) {
+                UpdateImageDrag({GET_X_LPARAM(lp), GET_Y_LPARAM(lp)});
                 return 0;
             }
             break;
         case WM_LBUTTONUP:
-            if (m_dragSelecting) {
+            if (m_dragWord != NoWord) {
+                UpdateImageDrag({GET_X_LPARAM(lp), GET_Y_LPARAM(lp)});
                 ::ReleaseCapture();
-                m_dragSelecting = false;
-                m_dragCurrent = { GET_X_LPARAM(lp), GET_Y_LPARAM(lp) };
-                UpdateSelection(m_dragStart, m_dragCurrent);
-                if (m_selected.empty()) {
-                    for (size_t index = 0; index < m_result->words.size(); ++index) {
-                        const RECT word = ToClientRect(m_result->words[index].rect);
-                        if (::PtInRect(&word, m_dragCurrent)) { m_selected.push_back(index); break; }
-                    }
-                }
-                ::InvalidateRect(m_hwnd, nullptr, FALSE);
                 return 0;
             }
             break;
         case WM_CAPTURECHANGED:
-            m_dragSelecting = false;
+            m_dragWord = NoWord;
             return 0;
         case WM_KEYDOWN:case WM_SYSKEYDOWN:
             if (nskry::input::PluginMatches(L"copy",L"Ctrl+C",UINT(wp)) || nskry::input::PluginMatches(L"copy_alt",L"Ctrl+Insert",UINT(wp))) { CopySelected(); return 0; }
@@ -857,10 +954,11 @@ private:
     bool m_highlights{ true };
     bool m_engineAtTop{};
     bool m_windowOwnsLifetime{};
-    bool m_dragSelecting{};
+    bool m_writingTextSelection{};
+    size_t m_dragWord{NoWord};
     POINT m_dragStart{};
-    POINT m_dragCurrent{};
-    std::vector<size_t> m_selected;
+    std::pair<DWORD, DWORD> m_textSelection{};
+    std::vector<RECT> m_selectionRects;
     double m_scale{};
     double m_panX{};
     double m_panY{};

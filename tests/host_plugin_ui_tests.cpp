@@ -233,16 +233,18 @@ struct SelectionWindowTestAccess {
             return std::find_if(items.begin(), items.end(), [](const auto& item) { return item.type == ItemType::ToggleShapes; });
         };
         if (shapes() == items.end() ||
-            std::any_of(items.begin(), items.end(), [](const auto& item) { return item.type == ItemType::ShapeMenu; }))
+            std::any_of(items.begin(), items.end(), [](const auto& item) { return item.type == ItemType::ChooseShape; }))
             return false;
         window.ActivateToolbarItem(*shapes());
-        const auto changeShape = std::find_if(items.begin(), items.end(), [](const auto& item) {
-            return item.type == ItemType::ShapeMenu;
-        });
-        if (window.m_annotationEngine.GetTool() != ToolType::Rect ||
-            changeShape == items.end() || changeShape == items.begin() ||
-            std::prev(changeShape)->type != ItemType::WidthChoice)
-            return false;
+        if (window.m_annotationEngine.GetTool() != ToolType::Rect) return false;
+        for (ToolType shape : {ToolType::Rect, ToolType::Ellipse, ToolType::Line}) {
+            const auto option = std::find_if(items.begin(), items.end(), [shape](const auto& item) {
+                return item.type == ItemType::ChooseShape && item.tool == shape;
+            });
+            if (option == items.end() || ::IsRectEmpty(&option->rect)) return false;
+            window.ActivateToolbarItem(*option);
+            if (window.m_annotationEngine.GetTool() != shape) return false;
+        }
         window.ActivateToolbarItem(*shapes());
         auto& settings = SettingsManager::Instance();
         const auto original = settings.GetUserSettings();
@@ -508,8 +510,9 @@ int wmain(int argc, wchar_t** argv) {
         engine.OnMouseDown({8, 8});
         engine.OnMouseUp({28, 28});
         const auto original = engine.RenderOverlayRgba(nullptr, 0, 0, 64, 64);
-        ok &= Expect(engine.BeginPointerEdit({18, 18}, 4), "click inside a rectangle selects it");
-        engine.OnMouseUp({18, 18});
+        ok &= Expect(!engine.BeginPointerEdit({18, 18}, 4) && engine.BeginPointerEdit({18, 8}, 4),
+                     "unfilled rectangle interior starts a new shape, while its stroke selects it");
+        engine.OnMouseUp({18, 8});
         const auto preview = engine.RenderOverlayRgba(nullptr, 0, 0, 64, 64, 4);
         ok &= Expect(preview != original && engine.RenderOverlayRgba(nullptr, 0, 0, 64, 64) == original,
                      "selection handles are visible only in the editing preview");
@@ -521,7 +524,7 @@ int wmain(int argc, wchar_t** argv) {
                      engine.RenderOverlayRgba(nullptr, 0, 0, 64, 64) == original && engine.Redo() &&
                      engine.RenderOverlayRgba(nullptr, 0, 0, 64, 64) == resized,
                      "resizing a shape is one undoable action");
-        ok &= Expect(engine.BeginPointerEdit({19, 19}, 4), "drag selected rectangle body");
+        ok &= Expect(engine.BeginPointerEdit({19, 8}, 4), "drag selected rectangle by its stroke");
         engine.OnMouseMove({28, 20});
         engine.CancelPointer();
         ok &= Expect(engine.RenderOverlayRgba(nullptr, 0, 0, 64, 64) == resized,
@@ -533,6 +536,12 @@ int wmain(int argc, wchar_t** argv) {
         text.EditFrom(*original, 3, {40, 0});
         ok &= Expect(text.fontSize > 16 && text.pt.x == 4 && text.pt.y == 6,
                      "text corner drag scales up while keeping the opposite corner anchored");
+        const EllipseShape ellipse({10, 10}, {90, 60}, RGB(255, 255, 255), 4, false);
+        const EllipseShape filled({10, 10}, {90, 60}, RGB(255, 255, 255), 4, true);
+        const MosaicShape mosaic({10, 10}, {90, 60});
+        ok &= Expect(!ellipse.HitTest({50, 35}, 4) && ellipse.HitTest({50, 10}, 4) &&
+                     !ellipse.HitTest({10, 10}, 4) && filled.HitTest({50, 35}, 4) && mosaic.HitTest({50, 35}, 4),
+                     "ellipse outlines and solid regions have distinct hit targets");
     }
     // Redirect persistence to an owned, unique test folder; never touch user settings.
     const auto testDirectory = std::filesystem::current_path() / (L"feature-config-" + std::to_wstring(GetCurrentProcessId()));

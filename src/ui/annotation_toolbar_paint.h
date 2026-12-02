@@ -48,7 +48,7 @@ inline void PaintAnnotationToolbar(HDC dc, const std::vector<AnnotationToolbarIt
             ::SetDCPenColor(dc, item.selected ? palette.accent : palette.border);
             ::Ellipse(dc, x - r, y - r, x + r, y + r);
         } else if (item.Icon() != EditorIcon::None) {
-            DrawCenteredEditorIcon(dc, item.rect, item.Icon(), dpi, foreground, item.action == AnnotationAction::ShapeMenu);
+            DrawCenteredEditorIcon(dc, item.rect, item.Icon(), dpi, foreground);
         } else if (item.action == AnnotationAction::MosaicStrength) {
             MosaicStrengthSlider::DrawLabel(dc, item.rect, dpi, foreground);
         } else if (item.label) {

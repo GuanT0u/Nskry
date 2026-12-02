@@ -120,6 +120,16 @@ public:
     RectShape(POINT start, POINT end, COLORREF col, int width, bool isFilled)
         : BoundedAnnotation(start, end), color(col), strokeWidth(width), filled(isFilled) {}
 
+    bool HitTest(POINT point, int tolerance) const override {
+        if (filled) return AnnotationShape::HitTest(point, tolerance);
+        const auto [left, top, right, bottom] = Bounds();
+        const int reach = tolerance + (strokeWidth + 1) / 2;
+        return NearAnnotationSegment(point, {left, top}, {right, top}, reach) ||
+               NearAnnotationSegment(point, {right, top}, {right, bottom}, reach) ||
+               NearAnnotationSegment(point, {right, bottom}, {left, bottom}, reach) ||
+               NearAnnotationSegment(point, {left, bottom}, {left, top}, reach);
+    }
+
     void Draw(Gdiplus::Graphics& g, HDC /*hdcBase*/, int /*baseOffsetX*/, int /*baseOffsetY*/, int /*baseW*/, int /*baseH*/) override {
         int x = (std::min)(startPt.x, endPt.x);
         int y = (std::min)(startPt.y, endPt.y);
@@ -174,10 +184,13 @@ public:
 
     bool HitTest(POINT point, int tolerance) const override {
         const auto bounds = Bounds();
-        const double rx = (bounds.right - bounds.left) / 2.0, ry = (bounds.bottom - bounds.top) / 2.0;
-        const double x = point.x - bounds.left - rx, y = point.y - bounds.top - ry;
-        const double nx = x / (rx + tolerance), ny = y / (ry + tolerance);
-        return nx * nx + ny * ny <= 1;
+        const INT x = point.x, y = point.y;
+        Gdiplus::GraphicsPath path;
+        path.AddEllipse(Gdiplus::Rect{INT(bounds.left), INT(bounds.top), INT(bounds.right - bounds.left),
+                                      INT(bounds.bottom - bounds.top)});
+        const Gdiplus::Pen hitPen(Gdiplus::Color(255, 0, 0, 0),
+            static_cast<Gdiplus::REAL>(2 * tolerance + (filled ? 0 : strokeWidth)));
+        return (filled && path.IsVisible(x, y)) || path.IsOutlineVisible(x, y, &hitPen);
     }
 
     std::unique_ptr<AnnotationShape> Clone() const override {
@@ -196,47 +209,55 @@ public:
     ArrowShape(POINT start, POINT end, COLORREF col, int width)
         : SegmentAnnotation(start, end), color(col), strokeWidth(width) {}
 
-    void Draw(Gdiplus::Graphics& g, HDC /*hdcBase*/, int /*baseOffsetX*/, int /*baseOffsetY*/, int /*baseW*/, int /*baseH*/) override {
-        double dx = static_cast<double>(endPt.x - startPt.x);
-        double dy = static_cast<double>(endPt.y - startPt.y);
-        double len = std::sqrt(dx * dx + dy * dy);
-        if (len < 4.0) return;
+    bool HitTest(POINT point, int tolerance) const override {
+        const auto geometry = Outline();
+        if (!geometry.valid) return false;
+        if (NearAnnotationSegment(point, startPt, geometry.shaftEnd, tolerance + (strokeWidth + 1) / 2))
+            return true;
+        Gdiplus::GraphicsPath path;
+        path.AddPolygon(geometry.head.data(), static_cast<INT>(geometry.head.size()));
+        const INT x = point.x, y = point.y;
+        const Gdiplus::Pen hitPen(Gdiplus::Color(255, 0, 0, 0), static_cast<Gdiplus::REAL>(2 * tolerance));
+        return path.IsVisible(x, y) || path.IsOutlineVisible(x, y, &hitPen);
+    }
 
+    void Draw(Gdiplus::Graphics& g, HDC /*hdcBase*/, int /*baseOffsetX*/, int /*baseOffsetY*/, int /*baseW*/, int /*baseH*/) override {
+        const auto geometry = Outline();
+        if (!geometry.valid) return;
         Gdiplus::Color gdiColor(255, GetRValue(color), GetGValue(color), GetBValue(color));
         Gdiplus::Pen pen(gdiColor, static_cast<Gdiplus::REAL>(strokeWidth));
         pen.SetStartCap(Gdiplus::LineCapRound);
         pen.SetEndCap(Gdiplus::LineCapRound);
-
-        // Arrow head dimensions
-        double headLen = (std::max)(12.0, static_cast<double>(strokeWidth) * 4.5);
-        if (headLen > len * 0.7) headLen = len * 0.7;
-        double angle = std::atan2(dy, dx);
-        constexpr double kHeadAngle = 0.45; // ~26 degrees
-
-        // Arrow head triangle base points
-        double x1 = endPt.x - headLen * std::cos(angle - kHeadAngle);
-        double y1 = endPt.y - headLen * std::sin(angle - kHeadAngle);
-        double x2 = endPt.x - headLen * std::cos(angle + kHeadAngle);
-        double y2 = endPt.y - headLen * std::sin(angle + kHeadAngle);
-
-        // Draw main line slightly shortened to fit head
-        double shaftEndRatio = (len - headLen * 0.6) / len;
-        int shaftEndX = static_cast<int>(startPt.x + dx * shaftEndRatio);
-        int shaftEndY = static_cast<int>(startPt.y + dy * shaftEndRatio);
-        g.DrawLine(&pen, startPt.x, startPt.y, shaftEndX, shaftEndY);
-
-        // Draw filled arrow head
-        Gdiplus::PointF arrowPoints[3] = {
-            { static_cast<Gdiplus::REAL>(endPt.x), static_cast<Gdiplus::REAL>(endPt.y) },
-            { static_cast<Gdiplus::REAL>(x1), static_cast<Gdiplus::REAL>(y1) },
-            { static_cast<Gdiplus::REAL>(x2), static_cast<Gdiplus::REAL>(y2) }
-        };
+        g.DrawLine(&pen, INT(startPt.x), INT(startPt.y), INT(geometry.shaftEnd.x), INT(geometry.shaftEnd.y));
         Gdiplus::SolidBrush brush(gdiColor);
-        g.FillPolygon(&brush, arrowPoints, 3);
+        g.FillPolygon(&brush, geometry.head.data(), static_cast<INT>(geometry.head.size()));
     }
 
     std::unique_ptr<AnnotationShape> Clone() const override {
         return std::make_unique<ArrowShape>(*this);
+    }
+
+private:
+    struct ArrowOutline {
+        bool valid{};
+        POINT shaftEnd{};
+        std::array<Gdiplus::PointF, 3> head{};
+    };
+
+    ArrowOutline Outline() const {
+        const double dx = double(endPt.x) - startPt.x, dy = double(endPt.y) - startPt.y;
+        const double length = std::hypot(dx, dy);
+        if (length < 4.0) return {};
+        const double headLength = std::min(length * 0.7, std::max(12.0, strokeWidth * 4.5));
+        const double angle = std::atan2(dy, dx);
+        constexpr double headAngle = 0.45;
+        const auto base = [&](double direction) {
+            return Gdiplus::PointF{float(endPt.x - headLength * std::cos(direction)),
+                                   float(endPt.y - headLength * std::sin(direction))};
+        };
+        const double shaftRatio = (length - headLength * 0.6) / length;
+        return {true, {LONG(startPt.x + dx * shaftRatio), LONG(startPt.y + dy * shaftRatio)},
+                {Gdiplus::PointF{float(endPt.x), float(endPt.y)}, base(angle - headAngle), base(angle + headAngle)}};
     }
 };
 
@@ -320,6 +341,9 @@ public:
     LineShape(POINT start, POINT end, COLORREF color, int width)
         : SegmentAnnotation(start, end), m_color(color), m_width(width) {}
 
+    bool HitTest(POINT point, int tolerance) const override {
+        return SegmentAnnotation::HitTest(point, tolerance + (m_width + 1) / 2);
+    }
     void Draw(Gdiplus::Graphics& graphics, HDC, int, int, int, int) override {
         Gdiplus::Pen pen(Gdiplus::Color(255, GetRValue(m_color), GetGValue(m_color), GetBValue(m_color)),
                         static_cast<Gdiplus::REAL>(m_width));

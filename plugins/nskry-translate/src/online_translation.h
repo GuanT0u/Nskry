@@ -29,5 +29,5 @@ bool LoadOnlineConfig(Provider provider, OnlineConfig &config, std::wstring &err
 bool SaveOnlineConfig(Provider provider, const OnlineConfig &config, std::wstring &error);
 bool ForgetOnlineConfig(Provider provider, std::wstring &error);
 std::wstring RunOnline(Provider provider, const OnlineConfig &config, std::wstring_view source,
-                       bool toChinese, HANDLE cancel);
+                       bool toChinese, HANDLE cancel, bool preserveImageRows = false);
 } // namespace nskry::translate
