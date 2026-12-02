@@ -127,6 +127,11 @@ The recipe checks the extension's imports, omits the wheel's cuDNN and Intel
 OpenMP binaries and excludes Python's optional OpenSSL modules. It freezes the
 worker with one inference thread to avoid a Ruy teardown hang on Windows. Record
 the native source revisions and package notices with the output.
+For a candidate using central deployment, pass `-UseSystemCrt` when freezing.
+Install Microsoft's supported x64 Visual C++ v14 Redistributable on the target
+system before running the Nskry installer or the offline worker. This option
+omits the top-level CRT and API-set copies while retaining the wheel's
+private libraries. Test the exact package on the oldest supported Windows.
 
 ## Resource/privacy limits
 

@@ -1,9 +1,11 @@
 param(
     [Parameter(Mandatory=$true)][string]$RuntimePython,
     [Parameter(Mandatory=$true)][string]$OutputRoot,
-    [string]$RuyCpuLibrary
+    [string]$RuyCpuLibrary,
+    [switch]$UseSystemCrt
 )
 $ErrorActionPreference = 'Stop'
+if ($UseSystemCrt -and !$RuyCpuLibrary) { throw 'UseSystemCrt requires the Windows Ruy CPU variant.' }
 $workerSource = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../src/offline_worker.py'))
 $outputPath = [IO.Path]::GetFullPath($OutputRoot)
 New-Item -ItemType Directory -Force -Path $outputPath | Out-Null
@@ -28,6 +30,8 @@ if ($RuyCpuLibrary) {
     $internal = Join-Path $outputPath 'dist/nskry-translate-worker/_internal'
     # Verify the replacement against the collected Python extension before
     # removing native libraries from the pinned Windows wheel.
-    & $RuntimePython (Join-Path $PSScriptRoot 'stage_ruy_runtime.py') $internal $cpuLibrary
+    $runtimeOptions = @()
+    if ($UseSystemCrt) { $runtimeOptions += '--use-system-crt' }
+    & $RuntimePython (Join-Path $PSScriptRoot 'stage_ruy_runtime.py') $internal $cpuLibrary @runtimeOptions
     if ($LASTEXITCODE -ne 0) { throw 'Ruy runtime staging failed.' }
 }

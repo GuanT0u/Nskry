@@ -11,7 +11,7 @@ def imports(binary):
             for item in getattr(binary, directory, [])]
 
 
-def stage_runtime(internal, cpu_library):
+def stage_runtime(internal, cpu_library, use_system_crt):
     package = internal / "ctranslate2"
     extensions = list(package.glob("_ext.*.pyd"))
     if len(extensions) != 1:
@@ -45,11 +45,20 @@ def stage_runtime(internal, cpu_library):
     shutil.copyfile(cpu_library, package / "ctranslate2.dll")
     for name in replaced - {"ctranslate2.dll"}:
         (package / name).unlink(missing_ok=True)
+    if use_system_crt:
+        # Nskry targets Windows 10+ with OS API sets and a central x64 VC++
+        # redistributable. Leave vendor-private binaries inside their wheels.
+        central_crt = {"ucrtbase.dll", "vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll"}
+        for path in internal.glob("*.dll"):
+            name = path.name.lower()
+            if name in central_crt or name.startswith(("api-ms-win-core-", "api-ms-win-crt-")):
+                path.unlink()
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("internal", type=Path)
     parser.add_argument("cpu_library", type=Path)
+    parser.add_argument("--use-system-crt", action="store_true")
     args = parser.parse_args()
-    stage_runtime(args.internal, args.cpu_library)
+    stage_runtime(args.internal, args.cpu_library, args.use_system_crt)
