@@ -25,9 +25,9 @@ CPU/GPU 点采样已完成。经临时管理员授权，轻量 WPR 轮取得零�
 | 检查项 | 状态 | 实测依据 |
 |---|---|---|
 | WinUI 设置进程和归属子进程回收 | 通过 | Win32／WinUI 对照中 WinUI 30/30 正常退出，后续 100/100 正常退出，关闭后 1／5／30 秒均未发现残留子进程。 [回收专项](settings_resource_recovery.md) · [100 轮记录](core_resource_attribution.md) |
-| Core 严格恢复与多轮增长 | 100 轮退出和稳定提交增幅在规格预算内，严格冷态仍有固定差额 | 二进制 DACL 修复版 100/100 正常退出，句柄始终为冷态 +2。内核 ETW 将这两个句柄归因到 Windows AppCompat，均在 Core 退出时释放。最终关闭后 30 秒私有提交较冷态中位数高 152 KiB。 [Core 归因](core_resource_attribution.md) |
+| Core 严格恢复与多轮增长 | 通过正式关闭回收门槛，严格冷态仍有固定差额 | 接收缓冲区修复版 100/100 正常退出。Core 关窗后私有提交未检出累积趋势，第 100 轮关闭后 30 秒较冷态中位数高 176 KiB。两个 Windows AppCompat 句柄在首轮生成，Core 退出时释放。 [Core 归因](core_resource_attribution.md) |
 | Settings 稳定内存与长期导航 | 建议预算未达到，增长归因未完成 | Ready 后 2 秒完整首屏中位为 82.31／32.59 MiB；有限轮次无法判定是否存在持续增长。 [框架基线](ui_performance_baseline.md) · [导航与长会话](ui_navigation_stress.md) |
-| 空闲性能与渲染 | 已实测桌面图像和重复应用能耗估算 | DWM 输出候选 185.53 ms。五轮带 QPC 时戳的桌面采样显示首个非均一客户区中位数 152.51 ms，面板光学时间待验证。四次最小化测得约 127–128 次唤醒/秒，正反序的 Settings E3 CPU 估算相近，CPU package 整机读数方向不同。 [CPU/GPU 报告](ui_rendering_performance.md) |
+| 空闲性能与渲染 | 本机已取得长时空闲能耗与桌面帧证据，面板光学时间待验证 | 五轮带 QPC 时戳的桌面采样显示首个非均一客户区中位数 152.51 ms。同轮 ETL 重放仍无唯一 DWM Present 匹配。四轮最小化约 127–128 次唤醒/秒，三轮 Settings E3 CPU 估算为每秒 8.49–8.86，包含 10 分钟对照。整机 CPU package 差值跨轮变化。 [CPU/GPU 报告](ui_rendering_performance.md) |
 | 启动、交互与功能 | 已跑功能通过，多轮延迟对照待测 | 解锁后的完整回归 48/48，独立功能进程与 Settings 并行测试 6/6，生产 Core 同实例截图保存、本地 OCR、离线翻译、竖向拼接和定区录屏对照各 2/2。维持现有页面生命周期及默认堆。 [试验结果](ui_optimization_report.md) |
 
 命名管道 DACL 改动后重新构建 Release Core 和输入设置测试。交互桌面完整回归 **48/48**，耗时 91.61 秒。日志位于 `build/ui-architecture/binary-acl-full-regression.log`。

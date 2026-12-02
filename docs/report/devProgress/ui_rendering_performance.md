@@ -162,3 +162,14 @@ xperf -i "$r/settings.etl" -o "$r/power-events.csv" -a dumper -add_fieldnames `
 使用同一修复版 Core、Settings 二进制和插件目录，追加 `-IdleSettingsFirst -IdleAfterClose`，先采最小化 Settings，再采同一 Core 关窗后空闲。两段各 180 秒，ETL 全长 377.10 秒，事件与缓冲区均零丢失。E3 在最小化窗口保留 59.998、12.705、47.299 秒三条完整记录，关窗后保留 59.993、60.000 秒两条。按时长归一，最小化时 CPU package `EmiEnergy` 为每秒 27,887，关窗后为 28,415，差值为 **−1.86%**。前后基线夹住最小化的上一轮为 +14.2%，两轮 CPU package 的方向相反。E3 按 Settings 路径估算的 `CpuEnergy` 则复现为每秒 8.57，上一轮为 8.49。事件字段原值见 `build/ui-architecture/phase8-idle-reversed-180/idle-energy.csv`。本机已取得可重复的应用 CPU 能耗估算。整机 CPU package 的边际差值仍受背景负载和执行顺序影响。
 
 该轮 Settings 最小化记录 23,112 次已验证唤醒（128.39 次/秒），Core 在最小化期间为 0 次，关窗后为 2 次。与正序的 127.07 次/秒相近。
+
+## 各 10 分钟的长时能耗对照
+
+用 `-IdleEnergyOnly -IdleSeconds 600 -IdleState Minimized` 采集仅 Core 和 Settings 最小化，在同一 Core 中各保留 10 分钟。Settings 正常退出。ETL 为 20 分 17 秒，事件与缓冲区均零丢失。两个窗口各有约 540 秒的完整 CPU package 记录，按各自时长归一。
+
+| 窗口 | 完整 CPU package 记录数 | CPU package `EmiEnergy` 每秒 | Settings `CpuEnergy` 每秒 |
+|---|---:|---:|---:|
+| 仅 Core | 10 | 26,057.01 | 无进程 |
+| Settings 最小化 | 10 | 26,745.77 | 8.86 |
+
+最小化段 CPU package 比本轮单侧基线高 2.64%。此前两轮为 +14.2% 和 −1.86%。Settings 按可执行文件路径归属的 CPU 能耗估算本轮为 8.86，接近两次短轮的 8.49、8.57，Settings 的 `GpuEnergy` 各记录均为 0。应用列为 E3 估算，CPU package 列含整机背景活动，表中均保留 ETW 字段原始数值尺度。数据见 `build/ui-architecture/phase8-idle-energy-600`。
