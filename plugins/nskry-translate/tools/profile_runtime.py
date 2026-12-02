@@ -5,6 +5,7 @@ round is a fresh process. Nothing here is imported by the shipping plugin.
 """
 import argparse
 import ctypes
+from ctypes import wintypes
 import hashlib
 import importlib.util
 import json
@@ -30,10 +31,21 @@ def memory():
     psapi.GetProcessMemoryInfo.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_ulong]
     if not psapi.GetProcessMemoryInfo(kernel.GetCurrentProcess(), ctypes.byref(value), value.cb):
         raise ctypes.WinError(ctypes.get_last_error())
-    return {key: getattr(value, key) for key in ("private", "ws", "peak_ws", "peak_commit")}
+    class PerformanceInfo(ctypes.Structure):
+        _fields_ = [("size", wintypes.DWORD)] + [
+            (name, ctypes.c_size_t) for name in ("commit_total", "commit_limit",
+                "commit_peak", "physical_total", "physical_available", "system_cache",
+                "kernel_total", "kernel_paged", "kernel_nonpaged", "page_size")] + [
+            (name, wintypes.DWORD) for name in ("handles", "processes", "threads")]
+
+    system = PerformanceInfo()
+    if not psapi.GetPerformanceInfo(ctypes.byref(system), ctypes.sizeof(system)):
+        raise ctypes.WinError(ctypes.get_last_error())
+    return {**{key: getattr(value, key) for key in ("private", "ws", "peak_ws", "peak_commit")},
+            "system_commit_available": (system.commit_limit - system.commit_total) * system.page_size}
 
 
-def child(root, direction):
+def child(root, direction, intra_threads):
     started = time.perf_counter()
     stages = {"entry": memory()}
     import ctranslate2
@@ -47,21 +59,29 @@ def child(root, direction):
 
     class Engine:
         def __init__(self, *args, **kwargs):
+            if intra_threads is not None:
+                kwargs["intra_threads"] = intra_threads
+            stages["before_model"] = memory()
             start = time.perf_counter()
-            self.value = constructor(*args, **kwargs)
-            timings["model_ms"] += (time.perf_counter()-start)*1000
-            stages["model"] = memory()
+            try:
+                self.value = constructor(*args, **kwargs)
+            finally:
+                timings["model_ms"] += (time.perf_counter()-start)*1000
+                stages["model"] = memory()
 
         def translate_batch(self, *args, **kwargs):
             start = time.perf_counter()
             result = self.value.translate_batch(*args, **kwargs)
             timings["inference_ms"] += (time.perf_counter()-start)*1000
+            if "first_inference" not in stages:
+                stages["first_inference"] = memory()
             return result
 
     def make_tokenizer(*args, **kwargs):
         start = time.perf_counter()
         result = tokenizer(*args, **kwargs)
         timings["tokenizers_ms"] += (time.perf_counter()-start)*1000
+        stages[Path(kwargs["model_file"]).stem] = memory()
         return result
 
     ctranslate2.Translator = Engine
@@ -80,13 +100,19 @@ def child(root, direction):
 
     worker.source_prefix = prefix
     metrics = {}
-    text = worker.translate(root, direction, TEXT[direction], metrics)
+    try:
+        translated = worker.translate(root, direction, TEXT[direction], metrics)
+        error_code = None
+    except (worker.TranslationError, MemoryError) as error:
+        translated = None
+        error_code = "memory" if isinstance(error, MemoryError) else str(error)
     stages["finished"] = memory()
     print(json.dumps({"direction": direction, "versions": {"python": sys.version.split()[0],
         "ctranslate2": ctranslate2.__version__, "sentencepiece": sentencepiece.__version__},
         **timings, "body_ms": (time.perf_counter()-started)*1000,
-        "process_cpu_ms": time.process_time()*1000, "memory": stages, "parts": metrics["parts"],
-        "text_sha256": hashlib.sha256(text.encode("utf-8")).hexdigest()}))
+        "process_cpu_ms": time.process_time()*1000, "memory": stages, "parts": metrics.get("parts"),
+        "error_code": error_code,
+        "text_sha256": hashlib.sha256(translated.encode("utf-8")).hexdigest() if translated else None}))
 
 
 def main():
@@ -95,23 +121,33 @@ def main():
     parser.add_argument("--language-root", required=True, type=Path)
     parser.add_argument("--output", type=Path)
     parser.add_argument("--rounds", type=int, default=5)
+    parser.add_argument("--compare-intra-threads", action="store_true")
     parser.add_argument("--child", choices=list(TEXT), help=argparse.SUPPRESS)
+    parser.add_argument("--intra-threads", type=int, choices=(1,), help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.child:
-        child(args.language_root.resolve(), args.child)
+        child(args.language_root.resolve(), args.child, args.intra_threads)
         return
     if not args.runtime_python or not args.output or not 1 <= args.rounds <= 20:
         parser.error("Supply runtime-python, a new output file and rounds within 1..20")
     records = []
     for round_ in range(args.rounds):
         for direction in TEXT:
-            start = time.perf_counter()
-            result = subprocess.run([str(args.runtime_python.resolve()), str(Path(__file__).resolve()),
-                "--language-root", str(args.language_root.resolve()), "--child", direction],
-                check=True, capture_output=True, text=True, timeout=60)
-            row = json.loads(result.stdout)
-            row.update(round=round_, process_wall_ms=(time.perf_counter()-start)*1000)
-            records.append(row)
+            variants = [None, 1] if args.compare_intra_threads else [None]
+            if round_ % 2:
+                variants.reverse()
+            for threads in variants:
+                command = [str(args.runtime_python.resolve()), str(Path(__file__).resolve()),
+                           "--language-root", str(args.language_root.resolve()), "--child", direction]
+                if threads is not None:
+                    command += ["--intra-threads", str(threads)]
+                start = time.perf_counter()
+                result = subprocess.run(command, capture_output=True, text=True, timeout=60)
+                elapsed = (time.perf_counter()-start)*1000
+                row = json.loads(result.stdout) if result.returncode == 0 else {
+                    "direction": direction, "exit_code": result.returncode, "stderr": result.stderr}
+                row.update(round=round_, intra_threads_override=threads, process_wall_ms=elapsed)
+                records.append(row)
     with args.output.open("x", encoding="utf-8") as file:
         json.dump({"scope": "development interpreter; fixed public text; fresh process each round",
                    "records": records}, file, indent=2)

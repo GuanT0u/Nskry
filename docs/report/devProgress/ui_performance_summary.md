@@ -25,10 +25,12 @@ CPU/GPU 点采样已完成。经临时管理员授权，轻量 WPR 轮取得零�
 | 检查项 | 状态 | 实测依据 |
 |---|---|---|
 | WinUI 设置进程和归属子进程回收 | 通过 | Win32／WinUI 对照中 WinUI 30/30 正常退出，后续 100/100 正常退出，关闭后 1／5／30 秒均未发现残留子进程。 [回收专项](settings_resource_recovery.md) · [100 轮记录](core_resource_attribution.md) |
-| Core 严格恢复与多轮增长 | 严格恢复未通过，持续增长证据不足 | 关闭后常驻句柄从 182 变为 196，后续 80 轮保持 196。100 轮中预热后私有提交出现轻微上移，未完成分配归因。 [Core 归因](core_resource_attribution.md) |
+| Core 严格恢复与多轮增长 | 已修正一条创建路径，严格恢复未通过 | 原版冷态 182 个句柄，预热后 196。首次开窗的 Windows RPC 线程池由管道 SDDL 解析触发。改用二进制 DACL 后，五轮均正常退出，本轮冷态 188、关闭后 30 秒 190。剩余提交和句柄待归因。 [Core 归因](core_resource_attribution.md) |
 | Settings 稳定内存与长期导航 | 建议预算未达到，增长归因未完成 | Ready 后 2 秒完整首屏中位为 82.31／32.59 MiB；有限轮次无法判定是否存在持续增长。 [框架基线](ui_performance_baseline.md) · [导航与长会话](ui_navigation_stress.md) |
-| 空闲性能与渲染 | 点采样与短时合成、调度完成，物理显示首帧和长时能耗证据不足 | 默认堆 30 分钟的三种空闲态 CPU 中位数均为 0%；5 秒点采样无法覆盖短促峰值。 [CPU/GPU 报告](ui_rendering_performance.md) |
+| 空闲性能与渲染 | 已取得最小化唤醒与初步能耗对照，物理首帧和长时能耗仍待确认 | 全进程重放仍无 Settings 显示帧。最小化 Settings 在 45／120 秒轮分别为 127.16／127.06 次/秒。首轮 99.72% 来自两个 NVIDIA 用户态驱动线程。120 秒轮每个状态有一个完整的约 60 秒 E3 估算桶。 [CPU/GPU 报告](ui_rendering_performance.md) |
 | 启动、交互与功能 | 已跑功能通过，多轮延迟对照待测 | 解锁后的完整回归 48/48，独立功能进程与 Settings 并行测试 6/6，生产 Core 同实例截图保存、本地 OCR、离线翻译、竖向拼接和定区录屏对照各 2/2。维持现有页面生命周期及默认堆。 [试验结果](ui_optimization_report.md) |
+
+命名管道 DACL 改动后重新构建 Release Core 和输入设置测试。交互桌面完整回归 **48/48**，耗时 91.61 秒。日志位于 `build/ui-architecture/binary-acl-full-regression.log`。
 
 ## 生产 Core 同实例插件并发补测
 
@@ -71,3 +73,9 @@ CPU/GPU 点采样已完成。经临时管理员授权，轻量 WPR 轮取得零�
 对同一份 en-zh 语言包和固定加密输入，只限制诊断工作进程的私有提交量。按 1024／540／650／600／540／1024 MiB 顺序运行。540 MiB 两次和 600 MiB 一次均返回原先界面显示的 `pack_load`，诊断进程记录的原始异常均为 `RuntimeError: mkl_malloc: failed to allocate memory`。650 MiB 与两个 1024 MiB 对照均成功，私有提交峰值约 647–653 MiB。限制作用于单个诊断进程，历史失败时的系统提交量是整机快照，数值不能直接互换。
 
 修改正式 worker 对已确认的 MKL 分配异常及 Python MemoryError 使用已有 `memory` 错误代码。正常结果、其他模型加载错误和 1024 MiB 的正式上限沿用原协议及行为。策略测试 10/10；重新冻结工作进程后按同一顺序复测，三个受限失败均返回 `memory`，其余三个成功。测试夹具、原始异常、前后 JSONL 位于 `build/ui-architecture/phase9-diagnostic-worker`。受控结果验证内存不足能产生之前的错误，历史运行仍缺当次分配记录。
+
+### 单线程降峰对照
+
+开发解释器在两种翻译方向各跑六组交替对照，24 个新进程均完成。同一方向的固定文本译文哈希一致。由两线程改为单线程时，英→中峰值中位数从 649.08 降至 634.43 MiB，中→英从 648.00 降至 633.29 MiB。依赖导入后进程已提交约 513 MiB，构造模型后峰值约 621–622 MiB，单线程主要减少首次推理时的峰值。实验开始时整机可用提交为 5352–5388 MiB。原始数据位于 `build/ui-architecture/phase9-runtime-threads-ab.json`。
+
+冻结候选复用加密输入及独立 Job 限制。1024 MiB 对照峰值为 653.01／638.22 MiB（两线程／单线程）。645 MiB 下两线程 1/2 成功，单线程 2/2 成功。640 MiB 两组均 2/2。630 MiB 各只跑一次，两线程成功，单线程返回 `engine`。600 和 540 MiB 两组均返回 `memory`。这组结果支持约 15 MiB 的健康条件降峰，对低余量成功率的作用仍不稳定。本轮沿用生产线程数与内存上限。原始结果位于 `build/ui-architecture/phase9-worker-threads-ab/results.jsonl`。

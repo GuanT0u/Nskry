@@ -81,3 +81,45 @@ $presentMon = "build/ui-architecture/phase8-render-admin-confirmed/PresentMon-2.
 & $presentMon --etl_file $etl --process_id $settingsPid --no_track_input --date_time `
     --v1_metrics --output_file "$r/presents.csv" --no_console_stats
 ```
+
+## 全进程显示帧重放
+
+同一 ETL 去掉 PID 过滤后，PresentMon 导出 4,357 行，其中 2,694 行属于 xperf 调度表中的 DWM PID 36584。另三个 PID 分属 ChatGPT、Wallpaper Engine 和 Discord。Settings PID 41112 仍为零行。DWM 输出有显示时间，但首条包含 Settings 的 `PROCESS_ATTRIBUTION` 没有输出帧的唯一关联键。邻近两个 DWM Present 的开始时点分别落在该归属事件之前和之后，采用时间邻近匹配会得到不同结果。181.19 ms 继续保留为合成观测。物理显示首帧需在同一轮用可与请求对时的外部屏幕采样确认。重放数据位于 `phase8-render-admin-short/presents-all-relative.csv`。
+
+## 等长空闲窗口试跑
+
+同一隔离 Core 的仅 Core 窗口为 45.030 秒，Settings 最小化窗口为 45.014 秒。`CPU.Light` 追踪全长 105.865 秒，运行正常退出，事件与缓冲区均零丢失。解析器要求同一 PID/TID 依次观察到切出时为 Waiting、`ReadyThread/Unwait`、随后上 CPU，并合并同一次等待内的重复就绪通知。跨窗口边界未闭合的序列排除。
+
+| 窗口 | Core 已验证唤醒 | Settings 已验证唤醒 |
+|---|---:|---:|
+| 仅 Core | 0 | |
+| Settings 最小化 | 0 | 5,724（127.16 次/秒） |
+
+Settings 中两个线程各贡献 2,854 次，合计 99.72%。ETL 的 `T-Start` 将两者的入口均映射到 NVIDIA 用户态图形驱动 `nvwgf2umx.dll` 的同一地址。追踪确认了活跃线程所属模块。唤醒计数与实际能耗需分别验证。原始路径为 `build/ui-architecture/phase8-idle-minimized-smoke`，其中 `idle-wakeup-threads.csv` 保留 TID、等待原因及令其就绪的 PID。
+
+管理员桌面使用 `-IdleSeconds` 指定每个等长观测窗，`-IdleState` 可选 `Focused`、`Unfocused` 或 `Minimized`。默认仅启用 `CPU.Light`，`-IdlePower` 附加 `Power.Light`。采样器记录实际窗口状态，发生变化时停止该对照。脚本结束后核对 xperf 丢失统计，再计算唤醒率。
+
+```powershell
+$d = 'build/ui-architecture'
+& tools/trace_settings_rendering.ps1 -Executable "$d/settings-fixture-release-2e98e1c/bin/Nskry.exe" `
+    -BuildCommit 2e98e1c -OutputDirectory "$d/idle-minimized-replay" -IdleSeconds 120 -IdleState Minimized `
+    -PluginDirectories 'build/verify-translation/plugins/nskry-scroll/package','build/verify-translation/plugins/nskry-record/package'
+python -B tools/analyze_settings_idle.py "$d/idle-minimized-replay"
+```
+
+## 120 秒窗口的电源复测
+
+用 `CPU.Light` 和 `Power.Light` 复测同一原版，两个阶段各约 120.016 秒。ETL 全长 256.13 秒，事件与缓冲区均零丢失。Core 在两个窗口均为 0 次已验证唤醒。最小化 Settings 共 15,249 次（127.06 次/秒），与 45 秒轮相近。对 E3 的间隔记录保留完整落入观测窗的两个约 60 秒桶。开始前与开窗转换期间的桶含前序活动，均排除。
+
+| 完整桶 | Core `CpuEnergy` | Settings `CpuEnergy` | Settings `GpuEnergy` | CPU package RAPL `EmiEnergy` |
+|---|---:|---:|---:|---:|
+| 仅 Core，59.997 秒 | 2 | 无记录 | 无记录 | 1,653,943 |
+| Settings 最小化，59.998 秒 | 2 | 525 | 0 | 1,940,904 |
+
+表内保留事件字段原值。应用数据按被测可执行文件路径归属，为 E3 估算。CPU package 读数包含整机在该处理器封装上的活动。本轮每阶段只有一个完整桶，CPU package 差值还混有桌面背景负载和顺序效应。长时、交替能耗对照仍待重复。 [E3 按应用估算](https://learn.microsoft.com/en-us/dotnet/api/microsoft.windows.eventtracing.powertracesourceextensions.useenergyestimationdata?view=trace-processor-dotnet-1.0)
+
+```powershell
+$r = 'build/ui-architecture/phase8-idle-minimized-power-120'
+xperf -i "$r/settings.etl" -o "$r/power-events.csv" -a dumper -add_fieldnames `
+    -provider '{DDCC3826-A68A-4E0D-BCFD-9C06C27C6948}' '{59819D0A-ADAF-46B2-8D7C-990BC39C7C15}'
+```

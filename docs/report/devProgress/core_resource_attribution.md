@@ -45,3 +45,13 @@
 ## 关窗后的线程栈
 
 独立旁路轮在同一个隔离 Core 上开窗前、Settings 正常退出后 30 秒分别执行 CDB 非侵入式附加（`-pv`、`~* k` 和 `!tp pool 0 1`）。开窗前识别到 2 个 Windows 线程池，关窗后为 3 个。原有 3 个池工作线程仍在，新增 2 个，均停在 `ntdll!TppWorkerThread → NtWaitForWorkViaWorkerFactory`，3 个池的队列长度均为 0。GDI+ 后台线程在开窗前已存在。句柄表从 182 到 198，与 100 轮首轮相符。证据确认一部分残留属于空闲线程池，未识别到设置 IPC 工作线程残留，额外线程池最初由谁创建、私有提交的完整分配来源仍未知。保留现有生命周期，避免强行清理 Windows 管理的池。原始证据见 `build/ui-architecture/phase4-core-pool-stacks`。 [线程池诊断命令](https://learn.microsoft.com/en-us/windows-hardware/drivers/debuggercmds/-tp)
+
+## 首次创建栈与管道改动
+
+同一原版 Core 上用 CDB 观察 `ntdll!TpAllocPool` 和 `ntdll!NtCreateWorkerFactory`。首次请求前的 10 秒窗口内维持 182 个句柄，两处断点均未命中。首开请求后，两个断点命中于同一条调用链。Core 创建私有命名管道时调用 `ConvertStringSecurityDescriptorToSecurityDescriptorW`，经 `sechost!LsaLookupClose` 与 RPCRT4 到 `CreateThreadpool`。这条栈在 Settings 窗口就绪前捕获。诊断轮用于识别创建路径，附加调试器后的时间与计数不纳入回收验收。原始记录为 `build/ui-architecture/phase4-core-factory-first-open-nav/debug.log`。
+
+改用令牌中的二进制登录 SID 构造受保护的 DACL，保留该 SID 的 `GENERIC_ALL` 访问、单一管道实例以及拒绝远程客户端的配置。独立设置进程仍沿原 IPC 握手启动。 [低层 ACL 接口](https://learn.microsoft.com/en-us/windows/win32/secauthz/low-level-acl-and-ace-functions) · [命名管道访问控制](https://learn.microsoft.com/en-us/windows/win32/ipc/named-pipe-security-and-access-rights)
+
+以原版 Release 夹具重新链接改过的一个对象文件，沿用相同的 Settings 二进制和惰性插件目录。输入设置与 IPC 隔离测试通过。候选夹具五次开窗、切四页并正常关闭，关闭后 30 秒均无 Settings 或归属子进程。Core 本轮初始 188 个句柄，五轮各回到 190。私有提交从首开前的 2.67 MiB 变为各轮 2.55–3.19 MiB。原版两批的基线是其他进程，句柄和提交判定均使用各自的冷态样本。剩余两个句柄和提交变化仍需归因，严格恢复尚未达到。原始样本在 `build/ui-architecture/phase4-binary-acl-rounds`。
+
+随后对候选单独重复 CDB 断点轮。首开到关闭后 30 秒均未命中两个创建断点。旁路句柄快照从 182 到 184，只新增一个当前用户的 `Software\Microsoft\Windows NT\CurrentVersion` 注册表键和一个类型不可读的句柄。首开前与关闭后均有 5 个线程，Core 私有提交减少 20 KiB，地址空间快照中已提交的 `MEM_PRIVATE` 合计减少 24 KiB。这一轮采用单次常规页开关，四页切换轮里的周期性提交变化仍缺分配栈。原始快照在 `build/ui-architecture/phase4-binary-acl-breakpoints`。

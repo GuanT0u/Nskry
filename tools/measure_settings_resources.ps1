@@ -15,6 +15,7 @@ param(
     [switch]$LongSessionRegionInventory,
     [ValidateRange(0, 3600)][int]$LongSessionSeconds = 0,
     [ValidateSet('Mixed', 'Idle', 'Navigation', 'Save')][string]$LongSessionWorkload = 'Mixed',
+    [ValidateSet('Focused', 'Unfocused', 'Minimized')][string]$IdleComparisonState,
     [switch]$GpuCounters,
     [switch]$FixtureOpenCommand,
     [ValidateSet('Win32', 'WinUI', 'Win32-WinUI-Win32-WinUI')][string]$BatchOrder = 'Win32-WinUI-Win32-WinUI',
@@ -36,6 +37,10 @@ if ($LongSessionSeconds -and ($BatchOrder -ne 'WinUI' -or $FourPageLoops -or $Fi
     throw 'Long sessions require -BatchOrder WinUI -FourPageLoops 0.'
 }
 if ($GpuCounters -and !$LongSessionSeconds) { throw 'GPU counter sampling requires a long session.' }
+if ($IdleComparisonState -and ($LongSessionWorkload -ne 'Idle' -or !$LongSessionSeconds -or
+        $BaselineSeconds -ne $LongSessionSeconds)) {
+    throw 'Idle comparison requires equally long Core-only and Settings idle windows.'
+}
 $output = [IO.Path]::GetFullPath($OutputDirectory)
 if (Test-Path -LiteralPath $output) { throw "Use a new output directory: $output" }
 $sessionId = [Diagnostics.Process]::GetCurrentProcess().SessionId
@@ -69,6 +74,7 @@ $os = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
     FourPageLoops = $FourPageLoops
     LongSessionSeconds = $LongSessionSeconds
     LongSessionWorkload = $LongSessionWorkload
+    IdleComparisonState = $IdleComparisonState
     GpuCounters = [bool]$GpuCounters
     CloseSampleSeconds = $CloseSampleSeconds
     OpenVia = if ($FixtureOpenCommand) { 'core.settings command in disposable fixture' } else { 'tray' }
@@ -413,7 +419,36 @@ function Save-GpuCounters($Samples, [string]$Stage, [int]$TargetMs) {
     }
 }
 
+function Get-SettingsIdleStage($View) {
+    if ([SettingsResourceProbe]::IsIconic($View.Window)) { 'minimized' }
+    elseif ([SettingsResourceProbe]::GetForegroundWindow() -eq $View.Window) { 'idle_focused' }
+    else { 'idle_unfocused' }
+}
+
+function Write-IdleWindow($Context, $SettingsPid, $Stage, $StartUtc) {
+    Write-Rows ([pscustomobject]@{
+        Stage = $Stage; StartUtc = $StartUtc; EndUtc = [DateTime]::UtcNow.ToString('o')
+        CorePID = $Context.Core; SettingsPID = $SettingsPid
+    }) 'idle-windows.csv'
+}
+
 function Measure-LongSession($View, $Collector, $Context, [string]$ProfilePath) {
+    if ($IdleComparisonState) {
+        $expectedStage = switch ($IdleComparisonState) {
+            Focused { 'idle_focused' }
+            Unfocused {
+                [void][SettingsResourceProbe]::SetForegroundWindow([SettingsResourceProbe]::GetShellWindow())
+                'idle_unfocused'
+            }
+            Minimized {
+                [void][SettingsResourceProbe]::ShowWindowAsync($View.Window, 6)
+                'minimized'
+            }
+        }
+        [void](Wait-For { (Get-SettingsIdleStage $View) -eq $expectedStage } "Settings state $expectedStage")
+        Start-Sleep -Seconds 3
+    }
+    $idleStartUtc = [DateTime]::UtcNow.ToString('o')
     $clock = [Diagnostics.Stopwatch]::StartNew()
     $configPath = Join-Path $ProfilePath 'Nskry/config/settings.json'
     if ($LongSessionWorkload -eq 'Save') {
@@ -474,9 +509,10 @@ function Measure-LongSession($View, $Collector, $Context, [string]$ProfilePath) 
                 $stage = 'restored'
             }
             default {
-                $stage = if ([SettingsResourceProbe]::IsIconic($View.Window)) { 'minimized' }
-                    elseif ([SettingsResourceProbe]::GetForegroundWindow() -eq $View.Window) { 'idle_focused' }
-                    else { 'idle_unfocused' }
+                $stage = Get-SettingsIdleStage $View
+                if ($IdleComparisonState -and $stage -ne $expectedStage) {
+                    throw "Settings state changed from $expectedStage to $stage."
+                }
             }
         }
         $samples = $Collector.Collect()
@@ -503,6 +539,12 @@ function Measure-LongSession($View, $Collector, $Context, [string]$ProfilePath) 
         if ($second -and $second % 300 -eq 0) { Write-ProgressLine "long session $second / $LongSessionSeconds seconds" }
     }
     Wait-Until $clock ($LongSessionSeconds * 1000)
+    if ($IdleComparisonState) {
+        if ((Get-SettingsIdleStage $View) -ne $expectedStage -or ![SettingsResourceProbe]::IsWindow($View.Window)) {
+            throw 'Settings did not reach the end of the comparison in the requested state.'
+        }
+        Write-IdleWindow $Context $View.SettingsPid $expectedStage $idleStartUtc
+    }
     if ([SettingsResourceProbe]::IsIconic($View.Window)) {
         [void][SettingsResourceProbe]::ShowWindowAsync($View.Window, 9)
     }
@@ -523,9 +565,16 @@ function Measure-Batch([string]$Mode, [int]$Batch, [bool]$NavigationOnly) {
         Write-ProgressLine "batch $Batch $Mode Core PID $($core.Id)"
         Start-Sleep -Seconds 3
         if (!$NavigationOnly) {
+            $baselineStartUtc = [DateTime]::UtcNow.ToString('o')
             $baseline = [Diagnostics.Stopwatch]::StartNew()
-            for ($second = 0; $second -le $BaselineSeconds; $second++) {
+            $step = if ($IdleComparisonState) { 5 } else { 1 }
+            $lastSecond = if ($IdleComparisonState) { $BaselineSeconds - 1 } else { $BaselineSeconds }
+            for ($second = 0; $second -le $lastSecond; $second += $step) {
                 Save-Point $collector $context 'idle_baseline' ($second * 1000) $baseline
+            }
+            if ($IdleComparisonState) {
+                Wait-Until $baseline ($BaselineSeconds * 1000)
+                Write-IdleWindow $context 0 'idle_baseline' $baselineStartUtc
             }
         }
         for ($round = 1; $round -le $(if ($NavigationOnly -or $LongSessionSeconds) { 1 } else { $RoundsPerBatch }); $round++) {

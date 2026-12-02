@@ -1,6 +1,5 @@
 #include "core/settings_companion.h"
 #include <objbase.h>
-#include <sddl.h>
 #include <winrt/base.h>
 #include <atomic>
 #include <mutex>
@@ -21,18 +20,24 @@ winrt::handle CreatePrivatePipe(const std::wstring& name) {
     std::vector<char> storage(size);
     if (!::GetTokenInformation(token.get(), TokenLogonSid, storage.data(), size, &size)) return {};
     const auto* groups = reinterpret_cast<const TOKEN_GROUPS*>(storage.data());
-    LPWSTR sid{};
-    if (groups->GroupCount != 1 || !::ConvertSidToStringSidW(groups->Groups[0].Sid, &sid)) return {};
-    PSECURITY_DESCRIPTOR descriptor{};
-    const auto acl = L"D:P(A;;GA;;;" + std::wstring(sid) + L")";
-    ::LocalFree(sid);
-    if (!::ConvertStringSecurityDescriptorToSecurityDescriptorW(acl.c_str(), SDDL_REVISION_1, &descriptor, nullptr))
+    if (groups->GroupCount != 1 || !::IsValidSid(groups->Groups[0].Sid)) return {};
+
+    // Use the token's binary SID directly. SDDL parsing can initialize an LSA
+    // RPC thread pool that stays in Core after the settings window closes.
+    const auto sid = groups->Groups[0].Sid;
+    alignas(DWORD) BYTE aclBuffer[sizeof(ACL) + FIELD_OFFSET(ACCESS_ALLOWED_ACE, SidStart) + SECURITY_MAX_SID_SIZE]{};
+    const auto acl = reinterpret_cast<PACL>(aclBuffer);
+    SECURITY_DESCRIPTOR descriptor{};
+    if (!::InitializeAcl(acl, sizeof(aclBuffer), ACL_REVISION) ||
+        !::AddAccessAllowedAce(acl, ACL_REVISION, GENERIC_ALL, sid) ||
+        !::InitializeSecurityDescriptor(&descriptor, SECURITY_DESCRIPTOR_REVISION) ||
+        !::SetSecurityDescriptorDacl(&descriptor, TRUE, acl, FALSE) ||
+        !::SetSecurityDescriptorControl(&descriptor, SE_DACL_PROTECTED, SE_DACL_PROTECTED))
         return {};
-    SECURITY_ATTRIBUTES security{sizeof(security), descriptor, FALSE};
+    SECURITY_ATTRIBUTES security{sizeof(security), &descriptor, FALSE};
     auto pipe = ::CreateNamedPipeW(name.c_str(), PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
         PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_REJECT_REMOTE_CLIENTS, 1,
         settings_wire::MaxMessageBytes, settings_wire::MaxMessageBytes, 0, &security);
-    ::LocalFree(descriptor);
     return winrt::handle(pipe == INVALID_HANDLE_VALUE ? nullptr : pipe);
 }
 
