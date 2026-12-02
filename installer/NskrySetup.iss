@@ -59,6 +59,8 @@ english.InstallOptions=Options:
 chinesesimplified.InstallOptions=安装选项
 english.LaunchApp=Launch Nskry
 chinesesimplified.LaunchApp=启动 Nskry
+english.SettingsPreview=Nskry Settings (Preview)
+chinesesimplified.SettingsPreview=Nskry 设置（预览）
 english.PluginInstallError=%1 could not be installed. Retry the plugin installation, or skip it and finish installing Nskry.
 chinesesimplified.PluginInstallError=无法安装 %1。可重试安装该插件，或跳过并完成 Nskry 安装。
 
@@ -85,6 +87,10 @@ Name: "launch"; Description: "{cm:LaunchAfterInstall}"; GroupDescription: "{cm:I
 
 [Files]
 Source: "{#CoreExePath}"; DestDir: "{app}"; Flags: ignoreversion
+#ifdef WinUISettingsDir
+Source: "{#WinUISettingsDir}\Nskry.Settings.exe"; DestDir: "{app}\settings-poc"; Flags: ignoreversion
+Source: "{#WinUISettingsDir}\*"; DestDir: "{app}\settings-poc"; Excludes: "Nskry.Settings.exe,*.pdb,*.ilk"; Flags: ignoreversion recursesubdirs
+#endif
 Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\COPYING"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\PLUGIN_EXCEPTION"; DestDir: "{app}"; Flags: ignoreversion
@@ -103,6 +109,11 @@ Source: "bundled\nskry-record.nskryplugin"; DestDir: "{app}\bundled"; Components
 
 [Registry]
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "Nskry"; ValueData: """{app}\{#AppExeName}"""; Tasks: startup; Flags: uninsdeletevalue
+
+[Icons]
+#ifdef WinUISettingsDir
+Name: "{group}\{cm:SettingsPreview}"; Filename: "{app}\{#AppExeName}"; Parameters: "--settings-poc --open-settings"
+#endif
 
 [Run]
 Filename: "{app}\{#AppExeName}"; Description: "{cm:LaunchApp}"; Tasks: launch; Flags: nowait postinstall skipifsilent

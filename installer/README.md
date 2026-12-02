@@ -40,3 +40,16 @@ For that build directory, pass the tested executable explicitly:
 $coreExe = (Resolve-Path build/verify/Nskry.exe).Path
 ISCC.exe "/DCoreExePath=$coreExe" installer/NskrySetup.iss
 ```
+
+To ship the Settings preview, build `src/settings-poc/Nskry.Settings.vcxproj`
+as Release x64 with `SettingsHeap=Default` and pass the complete
+self-contained output directory:
+
+```powershell
+$settingsDir = (Resolve-Path build/ui-architecture/winui-poc/Default/settings-poc).Path
+ISCC.exe "/DCoreExePath=$coreExe" "/DWinUISettingsDir=$settingsDir" installer/NskrySetup.iss
+```
+
+The Start menu's **Nskry Settings (Preview)** shortcut opts in when it
+starts Core. Exit any running Nskry instance before using the shortcut.
+Standard Core startup continues to use Win32 Settings.
