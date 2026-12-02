@@ -99,6 +99,8 @@ Settings 中两个线程各贡献 2,854 次，合计 99.72%。ETL 的 `T-Start` 
 
 管理员桌面使用 `-IdleSeconds` 指定每个等长观测窗，`-IdleState` 可选 `Focused`、`Unfocused` 或 `Minimized`。默认仅启用 `CPU.Light`，`-IdlePower` 附加 `Power.Light`。采样器记录实际窗口状态，发生变化时停止该对照。脚本结束后核对 xperf 丢失统计，再计算唤醒率。
 
+前台和非前台状态各通过一次 15 秒采样器试跑，状态全程符合预期，Settings 正常退出。这两轮只验证状态切换和计时，原始数据见 `idle-state-smoke-Focused` 和 `idle-state-smoke-Unfocused`。
+
 ```powershell
 $d = 'build/ui-architecture'
 & tools/trace_settings_rendering.ps1 -Executable "$d/settings-fixture-release-2e98e1c/bin/Nskry.exe" `
@@ -109,7 +111,7 @@ python -B tools/analyze_settings_idle.py "$d/idle-minimized-replay"
 
 ## 120 秒窗口的电源复测
 
-用 `CPU.Light` 和 `Power.Light` 复测同一原版，两个阶段各约 120.016 秒。ETL 全长 256.13 秒，事件与缓冲区均零丢失。Core 在两个窗口均为 0 次已验证唤醒。最小化 Settings 共 15,249 次（127.06 次/秒），与 45 秒轮相近。对 E3 的间隔记录保留完整落入观测窗的两个约 60 秒桶。开始前与开窗转换期间的桶含前序活动，均排除。
+用 `CPU.Light` 和 `Power.Light` 复测同一原版，两个阶段各约 120.016 秒。ETL 全长 256.13 秒，事件与缓冲区均零丢失。Core 在两个窗口均为 0 次已验证唤醒。最小化 Settings 共 15,249 次（127.06 次/秒）。另两个映射到同一 NVIDIA 驱动入口的线程各贡献 7,599 次，共 99.67%，与 45 秒轮相符。对 E3 的间隔记录保留完整落入观测窗的两个约 60 秒桶。开始前与开窗转换期间的桶含前序活动，均排除。
 
 | 完整桶 | Core `CpuEnergy` | Settings `CpuEnergy` | Settings `GpuEnergy` | CPU package RAPL `EmiEnergy` |
 |---|---:|---:|---:|---:|
