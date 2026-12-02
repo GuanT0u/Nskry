@@ -14,7 +14,7 @@ param(
     [ValidateRange(1, 100)][int[]]$HandleInventoryRounds,
     [switch]$NavigationHandleInventory,
     [switch]$LongSessionRegionInventory,
-    [ValidateRange(0, 3600)][int]$LongSessionSeconds = 0,
+    [ValidateRange(0, 7200)][int]$LongSessionSeconds = 0,
     [ValidateSet('Mixed', 'Idle', 'Navigation', 'Save')][string]$LongSessionWorkload = 'Mixed',
     [ValidateSet('Focused', 'Unfocused', 'Minimized')][string]$IdleComparisonState,
     [switch]$IdleAfterClose,
