@@ -49,6 +49,9 @@
   <ItemGroup>
     <ClCompile Include="main.cpp" Condition="'$(SettingsHeap)' != 'FrameworkProbe'" />
     <ClCompile Include="appearance_forms.cpp" Condition="'$(SettingsHeap)' != 'FrameworkProbe'" />
+    <ClCompile Include="settings_pages.cpp" Condition="'$(SettingsHeap)' != 'FrameworkProbe'" />
+    <ClCompile Include="hotkey_recording.cpp" Condition="'$(SettingsHeap)' != 'FrameworkProbe'" />
+    <ClCompile Include="settings_connection.cpp" Condition="'$(SettingsHeap)' != 'FrameworkProbe'" />
     <ClCompile Include="framework_probe.cpp" Condition="'$(SettingsHeap)' == 'FrameworkProbe'" />
     <ClCompile Include="..\core\json.cpp" />
     <ClCompile Include="..\core\settings_client.cpp" />
