@@ -3,7 +3,7 @@
 ; through Nskry.exe's PackageManager CLI, never installed by Setup itself.
 
 #define AppName "Nskry"
-#define AppVersion "0.5.1"
+#define AppVersion "0.5.2"
 #define AppPublisher "Nskry"
 #define AppExeName "Nskry.exe"
 #ifndef CoreExePath

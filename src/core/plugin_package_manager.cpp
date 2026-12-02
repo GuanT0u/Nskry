@@ -91,6 +91,30 @@ bool IsSafeRelativeStagingPath(const std::wstring &path) {
            path.find_first_of(L"\\:") == std::wstring::npos;
 }
 
+// Older translation packages have no variant metadata. The worker file is
+// also what the translation plugin uses to expose its offline mode.
+bool PreservesOfflineTranslation(const std::wstring &id, const std::wstring &installed,
+                                 const std::wstring &replacement, std::wstring *error) {
+    if (id != L"nskry-translate")
+        return true;
+    constexpr auto worker = L"\\engine\\nskry-translate-worker.exe";
+    const DWORD current = ::GetFileAttributesW((installed + worker).c_str());
+    if (current == INVALID_FILE_ATTRIBUTES) {
+        const auto failure = ::GetLastError();
+        if (failure == ERROR_FILE_NOT_FOUND || failure == ERROR_PATH_NOT_FOUND)
+            return true;
+        if (error) *error = L"Unable to check the installed offline translation engine.";
+        return false;
+    }
+    if (current & FILE_ATTRIBUTE_DIRECTORY)
+        return true;
+    const DWORD next = ::GetFileAttributesW((replacement + worker).c_str());
+    if (next != INVALID_FILE_ATTRIBUTES && !(next & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)))
+        return true;
+    if (error) *error = L"This package would remove offline translation. Choose the offline package, or uninstall Translation and restart before installing the online-only package.";
+    return false;
+}
+
 } // namespace
 
 PreparedPluginPackage::~PreparedPluginPackage() {
@@ -257,6 +281,9 @@ PluginPackageResult PluginPackageManager::InstallWithOcrProvider(const std::wstr
     auto feature = PreparePackage(path, m_registry.AppRoot(), &result.message);
     if (!feature) return result;
     if (feature->manifest.ocrLayoutClientApi && !m_registry.ResolveOcr()) {
+        if (!PreservesOfflineTranslation(feature->manifest.id, TargetPathForId(feature->manifest.id),
+                                         feature->path, &result.message))
+            return result;
         if (m_registry.Find(L"nskry-ocr-provider")) {
             result.message = L"Enable or repair the installed OCR provider, then retry.";
             return result;
@@ -336,6 +363,9 @@ PluginPackageResult PluginPackageManager::InstallPrepared(const std::shared_ptr<
         return result;
     }
     result.pluginId = manifest.id;
+    const std::wstring target = TargetPathForId(manifest.id);
+    if (!PreservesOfflineTranslation(manifest.id, target, stage, &result.message))
+        return result;
 
     std::vector<PendingOperation> pending;
     if (!ReadPending(pending)) {
@@ -343,7 +373,6 @@ PluginPackageResult PluginPackageManager::InstallPrepared(const std::shared_ptr<
         return result;
     }
     if (!CheckOcrChange(manifest.id, &manifest, pending, result)) return result;
-    const std::wstring target = TargetPathForId(manifest.id);
     if (m_registry.Find(manifest.id)) {
         const std::wstring updateStage = CreateStagingDirectory(m_updatesRoot, L"upd");
         if (updateStage.empty() || !::RemoveDirectoryW(updateStage.c_str()) ||
@@ -533,10 +562,24 @@ bool PluginPackageManager::ApplyPendingOperations(std::wstring *error) {
         PluginPackageResult dependency;
         PluginManifest staged;
         const bool updating = operation.type == PendingType::Update;
-        if ((updating && (!PluginManifest::LoadFromFile(
-                (std::filesystem::path(m_registry.AppRoot()) / operation.stagedPath / L"manifest.json").wstring(),
-                staged, &dependency.message) || staged.id != operation.pluginId || !staged.IsCompatibleWithHost(&dependency.message))) ||
-            !CheckOcrChange(operation.pluginId, updating ? &staged : nullptr, {}, dependency)) {
+        const auto stage = (std::filesystem::path(m_registry.AppRoot()) / operation.stagedPath).make_preferred().wstring();
+        const bool valid = !updating ||
+            (PluginManifest::LoadFromFile(stage + L"\\manifest.json", staged, &dependency.message) &&
+             staged.id == operation.pluginId && staged.IsCompatibleWithHost(&dependency.message));
+        if (valid && updating && !PreservesOfflineTranslation(operation.pluginId, TargetPathForId(operation.pluginId),
+                                                   stage, &dependency.message)) {
+            // An older Core may have queued this update. A later restart
+            // after explicit removal must never activate this rejected package.
+            const DWORD attributes = ::GetFileAttributesW(stage.c_str());
+            if (attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY) &&
+                !(attributes & FILE_ATTRIBUTE_REPARSE_POINT) &&
+                std::filesystem::path(stage).parent_path() == std::filesystem::path(m_updatesRoot))
+                DeleteTree(m_updatesRoot, stage);
+            if (error && error->empty()) *error = dependency.message;
+            success = false;
+            continue;
+        }
+        if (!valid || !CheckOcrChange(operation.pluginId, updating ? &staged : nullptr, {}, dependency)) {
             if (error && error->empty()) *error = dependency.message;
             remaining.push_back(operation);
             success = false;

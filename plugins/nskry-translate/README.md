@@ -35,13 +35,17 @@ Copy result copies all translated text; normal text selection also works.
 Save text exports UTF-8. Editing the source invalidates the previous result.
 Settings opens the same window without OCR, model loading or networking.
 
-Translation 0.4.0 requires Nskry 0.5.1 and a compatible local OCR provider for
+Translation 0.4.0 requires Nskry 0.5.2 and a compatible local OCR provider for
 screenshot recognition. The official companion supplies the same PP-OCRv4 and
 layout pipeline used by Text Recognition. Place `nskry-ocr-provider.nskryplugin`
 beside the translation package when importing, or install a compatible provider
 first. The Text Recognition feature is optional. An unavailable provider leaves
 manual text entry usable. A build with `NSKRY_OCR_MODEL_ENGINE=OFF` explicitly
 requests the Windows OCR mode.
+
+Updates to an offline installation must include the offline worker. To switch
+to the online-only package, keep your language packs in an external folder,
+uninstall Translation, restart Nskry, and then import the online-only package.
 
 The offline worker now supplies the pinned en→zh model's required source-side
 `>>cmn_Hans<<` language marker (counted inside the token budget). It translates

@@ -11,6 +11,6 @@
   "capabilities": ["toolbar_action", "post_capture"],
   "extensions": {"ocr_layout_client": 1, "settings_ui": 1, "text_translation": 1, "image_recognition_client": 1},
   "shortcuts": [{"id":"launch","label":"Translate a selected region","scope":"capture","default":"","general_jump":true}],
-  "compatibility": {"nskry_min":"0.5.1","nskry_max":null},
+  "compatibility": {"nskry_min":"0.5.2","nskry_max":null},
   "source": {"homepage":"https://github.com/GuanT0u/Nskry","repository":"https://github.com/GuanT0u/Nskry"}
 }
