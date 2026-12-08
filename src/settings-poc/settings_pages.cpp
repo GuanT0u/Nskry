@@ -229,7 +229,7 @@ void SettingsPages::AddPlugins(const Form& form) {
 }
 
 void SettingsPages::AddAbout(const Form& form, const Value& settings) {
-    form.Section(L"Nskry");
+    form.Section(L"Nscry");
     form.panel.Children().Append(form.Label(form.Tr(L"Lightweight Windows capture and picture in picture.",
         L"轻量 Windows 截图与画中画工具。")));
     const auto version = String(settings, L"appVersion");

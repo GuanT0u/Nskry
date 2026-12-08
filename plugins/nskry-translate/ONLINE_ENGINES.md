@@ -18,7 +18,7 @@ All engines currently expose Chinese/English directions, not universal detection
   is not claimed to be a free public endpoint.
 - Free online · MyMemory: built-in official public `/get` endpoint. No key,
   account or contact email required. Anonymous usage currently has a
-  **5000-character daily quota**; the provider manages this, not Nskry. Per task:
+  **5000-character daily quota**; the provider manages this, not Nscry. Per task:
   2000 UTF-8 bytes, at most 16 sequential requests and 60 seconds overall.
   Each segment stays under 480 UTF-8 bytes (below the API's 500-byte cap).
   Paragraph breaks survive; distinct paragraphs are never sent in one request.
@@ -42,7 +42,7 @@ storage of submitted segments and sharing with external partners. Text is sent
 via GET query parameters, which can be retained in server/terminating-intermediary
 logs. Only translation retrieval is used, not contribution (`/set`), account or
 key-generation APIs. Provider terms, quotas, availability and service-resale rules
-govern that third-party service; they are not additional Nskry source-code license
+govern that third-party service; they are not additional Nscry source-code license
 restrictions. No unlimited/free-service availability guarantee is made.
 
 Credentials are masked in settings. Each provider's complete versioned config is

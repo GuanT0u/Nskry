@@ -31,7 +31,7 @@ from the official `rapidocr-onnxruntime` 1.4.4 wheel (SHA256
   `48fc40f24f6d2a207a2b1091d3437eb3cc3eb6b676dc3ef9c37384005483683b`
 
 Model copyright belongs to Baidu and the applicable PaddleOCR rights holders.
-RapidOCR converted these upstream PP-OCRv4 models to ONNX. Nskry ships the
+RapidOCR converted these upstream PP-OCRv4 models to ONNX. Nscry ships the
 ONNX files byte-for-byte from the pinned wheel. Both hashes above also appear
 in the v3.10.0 RapidOCR model registry as `ch_PP-OCRv4_det_mobile` and
 `ch_PP-OCRv4_rec_mobile` under ONNX Runtime. RapidOCR's current model license

@@ -43,6 +43,12 @@ def private_tree(rows, operation):
 def describe(values):
     return {"min": min(values), "median": median(values), "max": max(values)}
 
+def timings(values):
+    if not values:
+        return None
+    return {**describe(values), "n": len(values),
+            "p95": quantiles(values, n=20, method="inclusive")[-1] if len(values) > 1 else values[0]}
+
 
 def summarize(directory):
     metadata = json.loads((directory / "metadata.json").read_text(encoding="utf-8-sig"))
@@ -114,6 +120,8 @@ def summarize(directory):
         rounds.append({
             "batch": batch, "round": index, "mode": close["Mode"], "stages": stages,
             "outcome": close["Outcome"], "exit_code": close["ExitCode"],
+            "open_ms": float(close["OpenMs"]) if close.get("OpenMs") else None,
+            "interactive_ms": float(close["InteractiveMs"]) if close.get("InteractiveMs") else None,
             "close_ms": float(close["CloseMs"]) if close["CloseMs"] else None,
         })
 
@@ -187,6 +195,8 @@ def summarize(directory):
         mode_stats = {
             "count": len(mode_rounds), "outcomes": Counter(row["outcome"] for row in mode_rounds),
             "exit_codes": Counter(row["exit_code"] for row in mode_rounds),
+            "open_ms": timings([row["open_ms"] for row in mode_rounds if row["open_ms"] is not None]),
+            "interactive_ms": timings([row["interactive_ms"] for row in mode_rounds if row["interactive_ms"] is not None]),
             "close_ms": describe(close_times),
             "close_ms_p95": quantiles(close_times, n=20, method="inclusive")[-1] if len(close_times) >= 2 else None,
             "stages": {},

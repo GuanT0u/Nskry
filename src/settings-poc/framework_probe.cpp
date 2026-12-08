@@ -55,7 +55,7 @@ struct Probe : ApplicationT<Probe, Markup::IXamlMetadataProvider> {
         co_await ui;
         if (!connected) { Exit(); co_return; }
         window = Window();
-        window.Title(L"Nskry Settings Framework Probe");
+        window.Title(L"Nscry Settings Framework Probe");
         Grid root;
         if (layer >= 1) {
             metadata = XamlTypeInfo::XamlControlsXamlMetaDataProvider();

@@ -55,9 +55,10 @@ struct SelectionResult {
 class SelectionWindow {
 public:
     using CompletionCallback = std::function<void(SelectionAction action, SelectionResult result)>;
+    using PreviewCallback = std::function<bool(const SelectionResult &)>;
 
     explicit SelectionWindow(CompletionCallback onComplete, std::vector<PluginToolbarAction> pluginActions = {},
-        SelectionAction direct=SelectionAction::Cancel,std::wstring directPlugin={});
+        SelectionAction direct=SelectionAction::Cancel,std::wstring directPlugin={},std::wstring directActionId={});
     ~SelectionWindow();
 
     SelectionWindow(const SelectionWindow&)            = delete;
@@ -65,10 +66,15 @@ public:
 
     void Show();
     void Close();
+    void SetPreviewCallback(PreviewCallback preview) { m_onPreview = std::move(preview); }
+    bool PreviewPending() const { return m_previewPending; }
+    HWND Hwnd() const { return m_hwnd; }
+    bool CompletePreview(HBITMAP bitmap, bool adjacent = false);
 
 private:
     SelectionAction m_directAction=SelectionAction::Cancel;
     std::wstring m_directPlugin;
+    std::wstring m_directActionId;
     friend struct SelectionWindowTestAccess; // Internal regression tests; not plugin API.
     static LRESULT CALLBACK WndProc(HWND, UINT, WPARAM, LPARAM);
     LRESULT HandleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
@@ -80,6 +86,9 @@ private:
     void OnLButtonDown(int x, int y);
     void OnLButtonUp(int x, int y);
     void OnPaint(HWND hwnd);
+    void ClearPreview();
+    void ScrollPreview(int pixels, bool horizontal);
+    void DrawPreview(HDC dc, const RECT& destination);
 
     // Toolbar item representation
     enum class ToolbarItemType {
@@ -145,6 +154,12 @@ private:
     // ---- Members ----
     HWND               m_hwnd{};
     CompletionCallback m_onComplete;
+    PreviewCallback m_onPreview;
+    bool m_previewPending{};
+    decltype(SelectionResult::bitmap) m_previewBitmap;
+    RECT m_previewViewport{};
+    SIZE m_previewSize{};
+    POINT m_previewOffset{};
 
     std::vector<WindowInfo> m_windows;
 
@@ -164,7 +179,12 @@ private:
     enum class State { Hovering, Dragging, Selected, Adjusting, Annotating };
     State m_state = State::Hovering;
 
-    enum class HitZone { None, Inside, Top, Bottom, Left, Right, TopLeft, TopRight, BottomLeft, BottomRight, Toolbar };
+    enum class HitZone : unsigned {
+        None = 0, Left = 1, Right = 2, Top = 4, Bottom = 8,
+        TopLeft = Top | Left, TopRight = Top | Right,
+        BottomLeft = Bottom | Left, BottomRight = Bottom | Right,
+        Inside = 16, Toolbar = 32
+    };
     HitZone HitTest(int x, int y);
     void UpdateCursor(HitZone zone);
 
@@ -177,6 +197,7 @@ private:
 
     // Adjusting state (modifying selected rect)
     HitZone m_activeZone = HitZone::None;
+    RECT    m_adjustStartRect{};
     POINT   m_adjustLastPt{};
     double  m_adjustRemainderX{};
     double  m_adjustRemainderY{};

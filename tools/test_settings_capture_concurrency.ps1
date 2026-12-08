@@ -8,7 +8,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-if (Get-Process Nskry -ErrorAction SilentlyContinue) { throw 'Exit the active Nskry instance before running this test.' }
+if (Get-Process Nscry -ErrorAction SilentlyContinue) { throw 'Exit the active Nscry instance before running this test.' }
 $exe = (Resolve-Path -LiteralPath $Executable).Path
 $output = [IO.Path]::GetFullPath($OutputDirectory)
 if (Test-Path -LiteralPath $output) { throw 'Use a new output directory.' }
@@ -41,6 +41,8 @@ public static class CaptureTestWindow {
     [DllImport("user32.dll")]
     private static extern int GetDlgCtrlID(IntPtr window);
     [DllImport("user32.dll")]
+    private static extern bool IsWindowVisible(IntPtr window);
+    [DllImport("user32.dll")]
     public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr value);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     public static extern IntPtr SendMessageTimeout(IntPtr window, uint message, IntPtr value,
@@ -52,7 +54,7 @@ public static class CaptureTestWindow {
         IntPtr result = IntPtr.Zero;
         EnumChildWindows(parent, (window, ignored) => {
             int id = GetDlgCtrlID(window);
-            if (fileName && id != 1001 && id != 0x480) return true;
+            if (fileName && (!IsWindowVisible(window) || (id != 1001 && id != 0x480))) return true;
             var type = new System.Text.StringBuilder(32);
             GetClassName(window, type, type.Capacity);
             if (type.ToString() != "Edit") return true;
@@ -126,7 +128,7 @@ function Read-ControlText([IntPtr]$Window) {
 
 function Assert-SettingsChild {
     $active = @([SettingsResourceProbe]::Descendants($core.Id, [SettingsResourceProbe]::Snapshot()) |
-        Where-Object Name -eq 'Nskry.Settings.exe' | Select-Object -ExpandProperty Pid)
+        Where-Object Name -eq 'Nscry.Settings.exe' | Select-Object -ExpandProperty Pid)
     if ($settingsPid -and $settingsPid -notin $active) { throw 'Settings exited during the workflow.' }
     if (!$settingsPid -and $active) { throw 'Settings unexpectedly opened in the baseline.' }
 }
@@ -138,10 +140,14 @@ function Set-SaveDialogPath([IntPtr]$Window, [string]$File) {
     } 'save file-name control'
     $result = [IntPtr]::Zero
     $sent = [CaptureTestWindow]::SendMessageTimeout($edit, 0x000c, [IntPtr]::Zero, $File, 2, 2000, [ref]$result)
-    if ($sent -eq [IntPtr]::Zero -or $result -eq [IntPtr]::Zero) { throw 'Could not set the output file name.' }
+    if ($sent -eq [IntPtr]::Zero -or $result -eq [IntPtr]::Zero -or (Read-ControlText $edit) -ne $File) {
+        throw "Save dialog did not accept the output path: $File"
+    }
     $save = [SettingsResourceProbe]::GetDlgItem($Window, 1)
-    if ($save -eq [IntPtr]::Zero) { throw 'Save dialog has no confirmation button.' }
-    Post $save 0x00F5 0
+    if ($save -eq [IntPtr]::Zero -or
+        ![SettingsResourceProbe]::PostMessage($Window, 0x0111, [IntPtr]1, $save)) {
+        throw 'Could not confirm the Save dialog.'
+    }
 }
 
 $packages = foreach ($package in $PluginDirectories) {
@@ -171,7 +177,7 @@ if ($hasTranslation) {
     }
 }
 
-$settingsExe = Join-Path (Split-Path $exe) 'settings-poc/Nskry.Settings.exe'
+$settingsExe = Join-Path (Split-Path $exe) 'settings-poc/Nscry.Settings.exe'
 [void](New-Item -ItemType Directory -Path $output)
 @{
     Rounds = $Rounds
@@ -233,8 +239,8 @@ foreach ($run in $schedule) {
         $settingsPid = if ($mode -eq 'settings-open') {
             Wait-For {
                 foreach ($item in [SettingsResourceProbe]::Descendants($core.Id, [SettingsResourceProbe]::Snapshot())) {
-                    if ($item.Name -ne 'Nskry.Settings.exe') { continue }
-                    $window = [SettingsResourceProbe]::FindWindow($item.Pid, $false, $null, 'Nskry Settings (Preview)')
+                    if ($item.Name -ne 'Nscry.Settings.exe') { continue }
+                    $window = [SettingsResourceProbe]::FindWindow($item.Pid, $false, $null, 'Nscry Settings (Preview)')
                     if ($window -ne [IntPtr]::Zero) { $item.Pid }
                 }
             } 'WinUI Settings child'
@@ -248,7 +254,7 @@ foreach ($run in $schedule) {
         $display = [Windows.Forms.Screen]::PrimaryScreen.WorkingArea
         $desktop = [Windows.Forms.SystemInformation]::VirtualScreen
         $target = [Windows.Forms.Form]::new()
-        $target.Text = 'Nskry fixture target'
+        $target.Text = 'Nscry fixture target'
         $target.StartPosition = [Windows.Forms.FormStartPosition]::Manual
         $target.FormBorderStyle = [Windows.Forms.FormBorderStyle]::None
         $target.ShowInTaskbar = $true
@@ -282,14 +288,20 @@ foreach ($run in $schedule) {
         $clock = [Diagnostics.Stopwatch]::StartNew()
         Post $selection 0x0100 0x75
         $dialog = Wait-For {
-            $window = [SettingsResourceProbe]::FindWindow($core.Id, $false, '#32770', "Nskry $([char]0x2014) Save Screenshot")
+            $window = [SettingsResourceProbe]::FindWindow($core.Id, $false, '#32770', "Nscry $([char]0x2014) Save Screenshot")
             if ($window -ne [IntPtr]::Zero) { $window }
         } 'screenshot save dialog'
         Write-Timing 'Save dialog' $clock
         $png = Join-Path $profile 'capture.png'
         $clock.Restart()
         Set-SaveDialogPath $dialog $png
-        [void](Wait-For { (Test-Path -LiteralPath $png) -and !(Find-CoreWindow '#32770') } 'saved PNG')
+        [void](Wait-For {
+            if (Find-CoreWindow '#32770') { return }
+            try {
+                $stream = [IO.File]::Open($png, 'Open', 'Read', 'None')
+                try { $stream.Length -gt 8 } finally { $stream.Dispose() }
+            } catch [IO.IOException] {}
+        } "saved PNG at $png")
         Write-Timing 'PNG saved' $clock
         $image = [Drawing.Bitmap]::new($png)
         try {

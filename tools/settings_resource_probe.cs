@@ -104,6 +104,7 @@ public static class SettingsResourceProbe
     [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr window, uint message, IntPtr wparam, IntPtr lparam);
     [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr window);
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr window);
+    [DllImport("user32.dll")] static extern bool IsWindowEnabled(IntPtr window);
     [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr window, int command);
     [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr window);
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
@@ -267,6 +268,14 @@ public static class SettingsResourceProbe
         IntPtr result;
         if (SendMessageTimeout(window, message, wparam, lparam, 3, 1500, out result) == IntPtr.Zero)
             throw new InvalidOperationException("Target window did not handle message 0x" + message.ToString("x"));
+    }
+
+    public static bool IsUncheckedButtonReady(IntPtr window)
+    {
+        IntPtr result;
+        return window != IntPtr.Zero && IsWindowVisible(window) && IsWindowEnabled(window)
+            && SendMessageTimeout(window, 0x00f0, IntPtr.Zero, IntPtr.Zero, 3, 100, out result) != IntPtr.Zero
+            && result == IntPtr.Zero;
     }
 
     public static void ClickTab(IntPtr window, int index, string expectedTitle)

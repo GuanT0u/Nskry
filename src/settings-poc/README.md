@@ -1,8 +1,8 @@
 # WinUI 3 设置原型
 
-原型使用 C++/WinRT、Windows App SDK 2.7.0 和应用本地运行时。它单独构建，产物放进 Core 旁的 `settings-poc` 目录，通过 `Nskry.exe --settings-poc` 从系统托盘打开。默认启动路径使用原生设置。
+原型使用 C++/WinRT、Windows App SDK 2.7.0 和应用本地运行时。它单独构建，产物放进 Core 旁的 `settings-poc` 目录，通过 `Nscry.exe --settings-poc` 从系统托盘打开。默认启动路径使用原生设置。
 
-从命令行启动时，可以用 `Nskry.exe --settings-poc --open-settings` 直接打开预览。
+从命令行启动时，可以用 `Nscry.exe --settings-poc --open-settings` 直接打开预览。
 
 ## 构建
 
@@ -12,14 +12,14 @@
 nuget restore src/settings-poc/packages.config -PackagesDirectory build/ui-architecture/nuget/packages -Source https://api.nuget.org/v3/index.json
 MSBuild src/settings-poc/Nskry.Settings.vcxproj /p:Configuration=Release,Platform=x64,SettingsHeap=Default
 MSBuild src/settings-poc/Nskry.Settings.vcxproj /p:Configuration=Release,Platform=x64,SettingsHeap=Segment
-Copy-Item build/desktop-ui/Nskry.exe build/ui-architecture/winui-poc/Default/Nskry.exe
-Copy-Item build/desktop-ui/Nskry.exe build/ui-architecture/winui-poc/Segment/Nskry.exe
+Copy-Item build/desktop-ui/Nscry.exe build/ui-architecture/winui-poc/Default/Nscry.exe
+Copy-Item build/desktop-ui/Nscry.exe build/ui-architecture/winui-poc/Segment/Nscry.exe
 ```
 
 两种堆设置使用相同的源码、依赖和构建配置，区别为 Settings 可执行文件的 `heapType` 声明。生命周期基准复用生产中的子进程启动、配置协议和关闭逻辑。先构建现有的 `NskryInputSettingsTests` 目标，再执行：
 
 ```powershell
-build/desktop-ui/NskryInputSettingsTests.exe --measure-companion build/ui-architecture/winui-poc/Default/settings-poc/Nskry.Settings.exe build/ui-architecture/test-profile 30
+build/desktop-ui/NskryInputSettingsTests.exe --measure-companion build/ui-architecture/winui-poc/Default/settings-poc/Nscry.Settings.exe build/ui-architecture/test-profile 30
 ```
 
 命令用隔离的配置目录输出 CSV。将路径中的 `Default` 换成 `Segment` 可测另一组。原版 Win32 使用 [单独的基线采样脚本](../../tools/measure_native_settings.ps1)。

@@ -1,6 +1,6 @@
 #pragma once
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Additional permission: Nskry Independent Open-Source Plugin Exception 1.0.
+// Additional permission: Nscry Independent Open-Source Plugin Exception 1.0.
 #include "nskry_plugin.h"
 // Optional versioned extra capture actions. Metadata discovery NEVER calls DLLs.
 // Primary execute remains unchanged; context and id are borrowed for this UI call.

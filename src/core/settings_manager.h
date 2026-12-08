@@ -29,7 +29,7 @@ public:
     static SettingsManager& Instance();
 
     bool Load();
-    bool Save() const;
+    bool Save(std::wstring* error = nullptr) const;
 
     const std::wstring& GetHotkey(const std::wstring& commandId) const;
     const std::wstring& GetShortcutValue(const ShortcutDefinition& definition) const;
@@ -47,8 +47,6 @@ private:
     SettingsManager();
 
     void SetDefaults();
-    bool EnsureConfigDirectory() const;
-
     std::wstring m_configDirectory;
     std::wstring m_settingsPath;
     std::unordered_map<std::wstring, std::wstring> m_hotkeys;

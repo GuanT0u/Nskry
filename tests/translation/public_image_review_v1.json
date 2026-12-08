@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "reviewed_on": "2026-10-25",
-  "baseline_method": "Human visual transcription and semantic acceptance criteria written before running Nskry OCR/translation. Do not replace the baseline with program output.",
+  "baseline_method": "Human visual transcription and semantic acceptance criteria written before running Nscry OCR/translation. Do not replace the baseline with program output.",
   "metrics": {
     "ocr": "Report whitespace-insensitive, case/punctuation-sensitive character edit distance and CER, plus exact Han/Latin/digit content. Text outside the main readable sign is not part of its reference; extra OCR text is still reported.",
     "translation": "Reference wording is illustrative, not exact-match output. Manually check every meaning unit, role assignment, repetitions, proper names and numbers; keyword/regex hits are diagnostic only, not proof of correct translation."

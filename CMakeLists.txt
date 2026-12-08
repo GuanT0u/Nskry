@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(Nskry LANGUAGES CXX)
+project(Nscry LANGUAGES CXX)
 # Keep host/test output locations stable when OpenCV sets legacy bin defaults.
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
 
@@ -13,11 +13,11 @@ set(CMAKE_SYSTEM_VERSION 10.0.19041.0)
 
 include(cmake/plugin_runtime.cmake)
 
-add_executable(Nskry WIN32
+add_executable(Nscry WIN32
     src/main.cpp
     src/core/command_registry.cpp
     src/core/hotkey_manager.cpp
-    src/core/plugin_package_manager.cpp
+    src/core/plugin_package_manager.cpp src/core/translation_package_policy.cpp
     src/core/plugin_update_manager.cpp
     src/core/update_task.cpp
     src/core/plugin_update_policy.cpp
@@ -59,14 +59,14 @@ if(MSVC AND CMAKE_GENERATOR MATCHES "Ninja")
         DEPENDS "${NSKRY_RESOURCES}/nskry.rc" "${NSKRY_RESOURCES}/resource.h" "${NSKRY_RESOURCES}/nskry.ico"
         VERBATIM)
     set_source_files_properties("${NSKRY_ICON_RES}" PROPERTIES GENERATED TRUE EXTERNAL_OBJECT TRUE)
-    target_sources(Nskry PRIVATE "${NSKRY_ICON_RES}")
+    target_sources(Nscry PRIVATE "${NSKRY_ICON_RES}")
 else()
-    target_sources(Nskry PRIVATE "${NSKRY_RESOURCES}/nskry.rc")
+    target_sources(Nscry PRIVATE "${NSKRY_RESOURCES}/nskry.rc")
 endif()
 
-target_include_directories(Nskry PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} src sdk)
+target_include_directories(Nscry PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} src sdk)
 
-target_compile_definitions(Nskry PRIVATE
+target_compile_definitions(Nscry PRIVATE
     WIN32_LEAN_AND_MEAN
     NOMINMAX
     WINRT_LEAN_AND_MEAN
@@ -75,10 +75,10 @@ target_compile_definitions(Nskry PRIVATE
 )
 
 if (MSVC)
-    target_compile_options(Nskry PRIVATE /utf-8)
+    target_compile_options(Nscry PRIVATE /utf-8)
 endif()
 
-target_link_libraries(Nskry PRIVATE
+target_link_libraries(Nscry PRIVATE
     nskry_plugin_runtime
     d3d11
     dxgi
@@ -98,7 +98,7 @@ target_link_libraries(Nskry PRIVATE
 )
 
 # Precompiled header
-target_precompile_headers(Nskry PRIVATE src/pch.h)
+target_precompile_headers(Nscry PRIVATE src/pch.h)
 
 # Official plugins use the same packaged form that Settings and Setup consume.
 set(nskry_plugins nskry_scroll nskry_ocr nskry_ocr_provider nskry_record nskry_translate)
@@ -131,8 +131,8 @@ if (BUILD_TESTING)
     target_include_directories(NskrySingleInstanceTests PRIVATE src)
     target_compile_definitions(NskrySingleInstanceTests PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
     target_link_libraries(NskrySingleInstanceTests PRIVATE advapi32)
-    add_dependencies(NskrySingleInstanceTests Nskry)
-    add_test(NAME NskrySingleInstanceTests COMMAND NskrySingleInstanceTests $<TARGET_FILE:Nskry>)
+    add_dependencies(NskrySingleInstanceTests Nscry)
+    add_test(NAME NskrySingleInstanceTests COMMAND NskrySingleInstanceTests $<TARGET_FILE:Nscry>)
     set_tests_properties(NskrySingleInstanceTests PROPERTIES TIMEOUT 20)
     add_executable(NskryRecordPolicyTests tests/record_policy_tests.cpp)
     target_include_directories(NskryRecordPolicyTests PRIVATE plugins/nskry-record/src)
@@ -316,7 +316,7 @@ if (BUILD_TESTING)
         DEPENDS NskryPluginRuntimeFixture "${update_fixture_dir}/manifest.json")
     add_custom_target(NskryUpdatePackageFixture DEPENDS "${update_fixture_dir}/fixture.nskryplugin")
     add_executable(NskryUpdateBackendTests tests/update_backend_tests.cpp
-        src/core/plugin_update_manager.cpp src/core/plugin_package_manager.cpp src/core/plugin_update_policy.cpp
+        src/core/plugin_update_manager.cpp src/core/plugin_package_manager.cpp src/core/translation_package_policy.cpp src/core/plugin_update_policy.cpp
         src/update/package_verifier.cpp src/update/downloader.cpp)
     target_link_libraries(NskryUpdateBackendTests PRIVATE nskry_plugin_metadata)
     target_include_directories(NskryUpdateBackendTests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} src sdk)

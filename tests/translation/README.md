@@ -8,7 +8,7 @@ No production OCR/translation behavior is patched or replaced.
 ## Baseline and public images
 
 `public_image_review_v1.json` was written by visually reading two images **before
-running Nskry on them**. It records original URLs, hashes, dimensions, source
+running Nscry on them**. It records original URLs, hashes, dimensions, source
 transcriptions and semantic translation requirements. Images stay in an ignored
 build directory, not in the public package. No Tesseract/PaddleOCR engine is
 installed or used: their repositories supply only public sample images.
@@ -26,7 +26,7 @@ user screenshots or private fixtures with the public-network opt-in.
 
 Build `NskryTranslationImageAudit` in a configured Windows test build. Extract
 each desired `.nskryplugin` into a NEW independent build directory; do not install
-it into Nskry's registry. Example arguments (all paths should be absolute):
+it into Nscry's registry. Example arguments (all paths should be absolute):
 
 ```text
 NskryTranslationImageAudit.exe <packaged-DLL> <public-images-dir> <review.json> <external-language-root-or-dash> offline|mymemory|ocr-only <1..3> <NEW-result.json> [--allow-public-network] [--gold-soft-wrap-control]

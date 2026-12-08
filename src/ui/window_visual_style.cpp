@@ -117,7 +117,7 @@ bool WindowVisualStyle::Sync() {
     if (m_dirty || m_geometry.cx != width || m_geometry.cy != height || m_dpi != dpi || m_radius != radius)
         if (!Generate(width, height, dpi, radius)) {
             m_failed = true; m_dirty = false; m_geometry = {width,height}; m_dpi = dpi; m_radius = radius;
-            OutputDebugStringW(L"Nskry: optional shadow unavailable (resource or API failure).\n"); return false;
+            OutputDebugStringW(L"Nscry: optional shadow unavailable (resource or API failure).\n"); return false;
         } else m_failed = false;
     HWND after = m_owner;
     HDWP batch = BeginDeferWindowPos(static_cast<int>(m_tiles.size()));

@@ -49,7 +49,7 @@ bool SettingsClient::Transfer(bool write, void* data, DWORD capacity, DWORD& tra
 json::Value SettingsClient::Call(std::wstring method, json::Value payload) {
     using json::Value;
     const unsigned id = ++m_nextRequest;
-    if (!m_pipe) return settings_wire::Error(id, L"disconnected", L"Settings is disconnected from Nskry.");
+    if (!m_pipe) return settings_wire::Error(id, L"disconnected", L"Settings is disconnected from Nscry.");
     if (payload.IsNull()) payload = Value(Value::Object{});
     const Value request(Value::Object{{L"protocolVersion", Value(double(settings_wire::Version))},
         {L"requestId", Value(double(id))}, {L"method", Value(std::move(method))}, {L"payload", std::move(payload)}});
@@ -66,7 +66,7 @@ json::Value SettingsClient::Call(std::wstring method, json::Value payload) {
         reply.GetUnsigned(L"protocolVersion", version) && version == settings_wire::Version) return reply;
 
     Disconnect();
-    return settings_wire::Error(id, L"channelFailure", L"Nskry did not return a valid settings response.");
+    return settings_wire::Error(id, L"channelFailure", L"Nscry did not return a valid settings response.");
 }
 
 } // namespace nskry

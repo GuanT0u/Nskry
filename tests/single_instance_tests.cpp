@@ -87,7 +87,7 @@ int wmain(int argc, wchar_t** argv) {
     }
     if (argc != 2)
         return 2;
-    const std::wstring id = L"Nskry.SingleInstanceTest." + std::to_wstring(GetCurrentProcessId()) + L"." +
+    const std::wstring id = L"Nscry.SingleInstanceTest." + std::to_wstring(GetCurrentProcessId()) + L"." +
                             std::to_wstring(GetTickCount64());
     bool ok = true;
     {
@@ -164,7 +164,7 @@ int wmain(int argc, wchar_t** argv) {
         Child duplicate;
         ok &= Check(production.Status() != Guard::Result::Failed && duplicate.Start(L"", argv[1]) &&
                         WaitForSingleObject(duplicate.process, 3000) == WAIT_OBJECT_0 && duplicate.ExitCode() == 0,
-                    "real Nskry entrypoint exits while an instance guard exists");
+                    "real Nscry entrypoint exits while an instance guard exists");
     }
     return ok ? 0 : 1;
 }

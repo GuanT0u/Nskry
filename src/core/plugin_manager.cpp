@@ -241,14 +241,25 @@ void PluginManager::NotifyUiPreferences(HMODULE module) const {
     set(m_uiPreferencesProvider ? &ui : nullptr);
 }
 
+bool PluginManager::PreviewSelection(const std::wstring &pluginId, const NskryHostContext &context) {
+    if (!EnsureLoaded(pluginId)) return false;
+    const auto entry = m_plugins.find(pluginId);
+    if (entry == m_plugins.end()) return false;
+    const auto preview = reinterpret_cast<NskryPreviewSelectionV1>(
+        ::GetProcAddress(entry->second.hModule, "nskry_plugin_preview_selection_v1"));
+    if (!preview) return false;
+    try {
+        NotifyUiPreferences(entry->second.hModule);
+        return preview(&context) != 0;
+    } catch (...) {
+        return false;
+    }
+}
+
 bool PluginManager::ExecutePlugin(const std::wstring &pluginId, const NskryHostContext &hostContext,
                                   const std::wstring &actionId) {
-    if (!actionId.empty()) {
-        const auto *record = m_registry ? m_registry->Find(pluginId) : nullptr;
-        if (!record || std::none_of(record->manifest.captureActions.begin(), record->manifest.captureActions.end(),
-                                   [&](const auto &a) { return a.id == actionId; }))
-            return false;
-    }
+    if (!actionId.empty() && !IsCaptureActionAvailable(pluginId, actionId))
+        return false;
     if (!EnsureLoaded(pluginId))
         return false;
     const auto it = m_plugins.find(pluginId);
@@ -476,6 +487,16 @@ PluginEntry::InputReport PluginManager::GetInputReport(const std::wstring &id) c
                                     : entry->second.inputReport;
 }
 
+bool PluginManager::IsCaptureActionAvailable(const std::wstring &pluginId, const std::wstring &actionId) const {
+    const auto *record = m_registry ? m_registry->Find(pluginId) : nullptr;
+    if (!record || !record->enabled || !record->manifest.IsCompatibleWithHost())
+        return false;
+    if (actionId.empty())
+        return record->manifest.toolbarAction;
+    const auto &actions = record->manifest.captureActions;
+    return std::any_of(actions.begin(), actions.end(), [&](const auto &action) { return action.id == actionId; });
+}
+
 std::vector<PluginToolbarAction> PluginManager::GetEnabledToolbarActions(LANGID language) const {
     std::vector<PluginToolbarAction> actions;
     if (!m_registry)
@@ -487,7 +508,8 @@ std::vector<PluginToolbarAction> PluginManager::GetEnabledToolbarActions(LANGID 
             actions.push_back({manifest.id, chinese && !manifest.toolbarLabelZhCn.empty() ? manifest.toolbarLabelZhCn : manifest.name,
                                {}, manifest.toolbarIcon});
             for (const auto &action : manifest.captureActions)
-                actions.push_back({manifest.id, chinese && !action.labelZhCn.empty() ? action.labelZhCn : action.label,
+                if (action.showInToolbar)
+                    actions.push_back({manifest.id, chinese && !action.labelZhCn.empty() ? action.labelZhCn : action.label,
                                    action.id, action.icon});
         }
     }

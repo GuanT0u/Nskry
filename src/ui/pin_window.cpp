@@ -99,7 +99,7 @@ PinWindow::PinWindow(HBITMAP bitmap, int width, int height, CloseCallback closed
     const int y = m_hasInitialScreenRect ? initialScreenRect.top : workArea.top + (workH - outerH) / 2;
 
     m_hwnd = ::CreateWindowExW(
-        exStyle, kClassName, UiText(L"Nskry — Pinned image", L"Nskry — 固定截图"),
+        exStyle, kClassName, UiText(L"Nscry — Pinned image", L"Nscry — 固定截图"),
         style,
         x, y, outerW, outerH,
         nullptr, nullptr, ::GetModuleHandleW(nullptr), this);
@@ -185,7 +185,7 @@ LRESULT PinWindow::HandleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_SETTINGCHANGE:
     case WM_SYSCOLORCHANGE:
         m_palette = GetDesktopPalette();
-        ::SetWindowTextW(hwnd, UiText(L"Nskry — Pinned image", L"Nskry — 固定截图"));
+        ::SetWindowTextW(hwnd, UiText(L"Nscry — Pinned image", L"Nscry — 固定截图"));
         if (m_isEditing) {
             RECT bounds{}; ::GetClientRect(hwnd, &bounds);
             BuildPinToolbar(bounds.right, bounds.bottom);
@@ -406,6 +406,10 @@ LRESULT PinWindow::HandleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         if (!m_isEditing && IsFloatingContextKey(wp))
             return ::SendMessageW(hwnd, WM_CONTEXTMENU, reinterpret_cast<WPARAM>(hwnd), -1);
         if (m_isEditing) {
+            if (!m_hTextEdit && IsAnnotationDeleteKey(msg, wp) && m_annotationEngine.DeleteSelected()) {
+                ::InvalidateRect(hwnd, nullptr, FALSE);
+                return 0;
+            }
             if (m_isDrawing && HandleShapeConstraintKey(m_annotationEngine, UINT(wp), true)) {
                 ::InvalidateRect(hwnd, nullptr, FALSE);
                 return 0;
@@ -699,20 +703,20 @@ bool PinWindow::SaveToFile(HBITMAP bitmap) {
     ofn.nMaxFile     = MAX_PATH;
     ofn.Flags        = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST;
     ofn.lpstrDefExt  = L"png";
-    ofn.lpstrTitle   = L"Nskry \u2014 Save Pinned Screenshot";
+    ofn.lpstrTitle   = L"Nscry \u2014 Save Pinned Screenshot";
 
     if (!::GetSaveFileNameW(&ofn)) return false;
 
     CLSID clsid;
     if (GetPngEncoderClsidHelper(&clsid) < 0) {
-        ::MessageBoxW(m_hwnd, UiText(L"PNG encoder is unavailable.", L"PNG 编码器不可用。"), L"Nskry", MB_ICONERROR);
+        ::MessageBoxW(m_hwnd, UiText(L"PNG encoder is unavailable.", L"PNG 编码器不可用。"), L"Nscry", MB_ICONERROR);
         return false;
     }
 
     Gdiplus::Bitmap bmp(bitmap, nullptr);
     Gdiplus::Status st = bmp.Save(szFile, &clsid);
     if (st != Gdiplus::Ok) {
-        ::MessageBoxW(m_hwnd, UiText(L"Could not save the PNG file.", L"无法保存 PNG 文件。"), L"Nskry", MB_ICONERROR);
+        ::MessageBoxW(m_hwnd, UiText(L"Could not save the PNG file.", L"无法保存 PNG 文件。"), L"Nscry", MB_ICONERROR);
         return false;
     }
     return true;
@@ -802,7 +806,7 @@ void PinWindow::ExportEditedBitmap(bool save) {
     CommitTextEdit();
     HBITMAP rendered = m_annotationEngine.IsEmpty() ? m_bitmap : BakeEditedBitmap();
     if (!rendered) {
-        ::MessageBoxW(m_hwnd, L"Failed to prepare the annotated screenshot.", L"Nskry", MB_ICONERROR);
+        ::MessageBoxW(m_hwnd, L"Failed to prepare the annotated screenshot.", L"Nscry", MB_ICONERROR);
         return;
     }
     const bool exported = save ? SaveToFile(rendered) : CopyToClipboard(rendered);

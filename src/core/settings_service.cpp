@@ -56,9 +56,10 @@ bool SettingsService::Apply(const UserSettings& next, std::wstring& error, std::
         return false;
     }
     m_settings.SetUserSettings(next);
-    if (!m_settings.Save()) {
+    std::wstring saveError;
+    if (!m_settings.Save(&saveError)) {
         m_settings.SetUserSettings(previous.settings);
-        error = L"Unable to save settings.json. In-memory settings restored.";
+        error = L"Unable to save settings.json. In-memory settings restored. " + saveError;
         restoreBindings();
         if (startupChanged && !m_setStartup(previous.settings.runAtStartup))
             error += L"\nThe Windows startup setting could not be restored.";

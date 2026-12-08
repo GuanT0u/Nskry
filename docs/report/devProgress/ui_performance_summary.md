@@ -1,6 +1,21 @@
 # UI 性能阶段结论
 
-## Release 功能验收
+## 0.5.3-RC save-retry 写盘复验
+
+2026-12-05（UTC+8），在断网的 `nskry-win11-053` 上安装 `NskrySetup-0.5.3-RC-save-retry.exe`。来宾为 Windows 11 x64 Build 26300.9457、4 vCPU、4608 MiB。安装器 SHA-256 为 `2d9c4c436b516042dc3946dfa9f25486550599b6305065e74319a6fd583a7618`。共享盘上的五个交付文件均与本地清单一致，两轮日志里的 Core、Settings 和测量脚本哈希也与该候选一致。 [交付校验清单](../../../build/release-0.5.3-save-retry/vm-handoff/SHA256SUMS.txt)
+
+| 验收项 | 结果 | 实测依据 |
+|---|---|---|
+| 连续热键保存 | **PASS** | 60/60 次请求值与落盘值一致，WinUI 正常退出。 [逐次核对](../../../build/release-0.5.3-save-retry/vm-retest/mixed-smoke-053-save-retry-20261205-052108/hotkey-saves.csv) |
+| 两小时 Mixed | **PASS** | Core 和 Settings 均有 1440/1440 个采样点，七类动作各完成 60 次，60/60 次热键保存成功，WinUI 正常退出。旧候选的写盘回滚未再出现。 [会话汇总](../../../build/release-0.5.3-save-retry/vm-retest/mixed-053-save-retry-20261205-052621/session-summary.json) |
+| 会话资源 | 峰值低于初始内存预算 | 等负载窗口中，Core 私有提交中位数从 3.18 升至 3.26 MiB，句柄 193 → 193。Settings 私有提交从 60.85 升至 72.38 MiB，峰值 72.80 MiB，句柄 789 → 794。会话内增长归因延后。 |
+| Release 回归 | **PASS** | 本地最终候选完整 CTest 48/48 通过。 [CTest 日志](../../../build/release-0.5.3-save-retry/local-ctest.log) |
+
+共享盘原始目录为 `S:\Nskry\stage4\results\mixed-smoke-053-save-retry-20261205-052108` 和 `S:\Nskry\stage4\results\mixed-053-save-retry-20261205-052621`。本地逐文件归档并校验 SHA-256，依据原始 CSV 重新计算的会话汇总与导出 JSON 一致。之前的干净部署通过记录对应原版 0.5.3-RC，本次修复包在既有 VM 上安装验证。 [原版部署报告](../../../build/release-0.5.3-accept/vm-deployment/验收结论.md)
+
+**阶段 4 为 CONDITIONAL，Win32 为正式设置前端，WinUI 按需启用。** 写盘项已关闭。原版 0.5.3-RC 的 30 次 WinUI 冷启动中，窗口出现 P95 为 3811.45 ms，已超过首次可交互的 1500 ms 预算。热启动窗口出现 P95 为 245.65 ms，正式交互就绪尚缺同批数据。实体机 GPU 帧时间、光学首帧、输入延迟和游戏并发按此前安排延后。 [阶段 4 门槛](../../Nskry_UI_Architecture_and_Performance_Spec.md#101-winui-3-正式采用决策) · [原版冷／热启动对照](../../../build/release-0.5.3-accept/vm-performance/open-comparison.json)
+
+## 0.5.1 Release 功能验收
 
 本轮接受现有性能，复用两批 100 轮回收记录和已完成的混合长测。阶段 4 的正式采用评估保留，预览随候选包按需启用。
 
@@ -9,7 +24,7 @@
 - 深浅色在正常桌面实测。100%／125%／150% 缩放下窗口位于工作区，四页可打开，键盘能切页，「应用」可见。解锁桌面运行 Release CTest，48/48 通过，耗时 74.50 秒。
 - 用 Inno 安装包在独立目录从 0.5.0 升级到 0.5.1。候选包保留旧版生成且已编辑的配置，WinUI 加载该配置。普通启动走 Win32，移开预览程序后自动回退至 Win32，并加载同一份配置。验收使用 Core-only 安装类型，随后卸载测试安装。最终包排除了链接调试产物，并复核已安装的 Core 和 236 个 Settings 文件与测试构建的哈希一致。
 
-原始记录位于 `build/ui-architecture`，包括 `phase10-functional-console.log`、`phase10-ipc-console.log`、`phase10-dpi-console.log`、`phase10-ctest-desktop.log`、`phase10-package-console.log` 和 `phase10-final-payload.log`。两小时内存归因、空闲能耗优化、光学首帧和干净环境部署延至发布后再评估。
+原始记录位于 `build/ui-architecture`，包括 `phase10-functional-console.log`、`phase10-ipc-console.log`、`phase10-dpi-console.log`、`phase10-ctest-desktop.log`、`phase10-package-console.log` 和 `phase10-final-payload.log`。此轮将两小时内存归因、空闲能耗优化、光学首帧和干净环境部署列为延后项。
 
 ## 已有性能证据
 
@@ -31,7 +46,7 @@
 
 拆分负载后，12 分钟静置／导航／周期保存的晚段私有提交分别变化 −0.16／+0.93／+1.19 MiB。周期保存复测为 +2.16 MiB，快照将后段变化缩小到已有私有地址区间的提交。当前缺少堆分配栈和对象保留关系，无法确认具体来源或泄漏。 [负载拆分报告](ui_optimization_report.md)
 
-CPU/GPU 点采样已完成。经临时管理员授权，轻量 WPR 轮取得零丢失的调度与合成记录；DWM 首次归属 Settings 渲染为开窗请求后 181.19 ms。12 对桌面采样区分了窗口就绪和画面稳定。物理显示首帧、长时空闲唤醒和能耗仍缺充分证据。阶段 4 正式采用门槛仍待验收，干净系统按此前约定暂缓。 [CPU/GPU 报告](ui_rendering_performance.md)
+CPU/GPU 点采样已完成。经临时管理员授权，轻量 WPR 轮取得零丢失的调度与合成记录。DWM 首次归属 Settings 渲染为开窗请求后 181.19 ms。12 对桌面采样区分了窗口就绪和画面稳定。物理显示首帧、长时空闲唤醒和能耗仍缺充分证据。 [CPU/GPU 报告](ui_rendering_performance.md)
 
 ## 验收状态
 

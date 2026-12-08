@@ -61,7 +61,8 @@ def region_summary(root):
 
 def summarize(root):
     metadata = json.loads((root / "metadata.json").read_text(encoding="utf-8-sig"))
-    rounds = read(root / "rounds.csv")
+    rounds_path = root / "rounds.csv"
+    rounds = read(rounds_path) if rounds_path.is_file() else []
     rows = read(root / "long-session.csv")
     expected = set(range(0, metadata["LongSessionSeconds"] * 1000, 5000))
     workload = metadata.get("LongSessionWorkload", "Mixed")
@@ -77,6 +78,7 @@ def summarize(root):
     identities = defaultdict(set)
     delays = []
     verified_actions = Counter()
+    issues = []
     for row in rows:
         if row["State"] != "alive":
             continue
@@ -92,8 +94,9 @@ def summarize(root):
             expected_action = action_schedule.get(target // 1000 % 120)
             if expected_action:
                 if stage != expected_action:
-                    raise ValueError(f"Expected {expected_action} at {target} ms, observed {stage}.")
-                verified_actions[stage] += 1
+                    issues.append(f"Expected {expected_action} at {target} ms, observed {stage}.")
+                else:
+                    verified_actions[stage] += 1
         cpu = int(row["CpuTime100ns"])
         group = grouped[(role, stage)]
         for metric in ("PrivateCommit", "PrivateWS", "WorkingSet", "Threads", "Handles", "Gdi", "User"):
@@ -107,9 +110,13 @@ def summarize(root):
         previous[key] = (stage, elapsed, cpu)
     for role in ("Core", "Settings"):
         if observed[role] != expected or len(identities[role]) != 1:
-            raise ValueError(f"Incomplete {role} observations or process replacement.")
+            issues.append(f"{role} has {len(observed[role])}/{len(expected)} samples and {len(identities[role])} process identities.")
     if len(rounds) != 1 or rounds[0]["Outcome"] != "normal_exit":
-        raise ValueError("Session did not complete with normal process exit.")
+        issues.append("Session did not complete with normal process exit.")
+    failure_path = root / "failure.json"
+    failure = json.loads(failure_path.read_text(encoding="utf-8-sig")) if failure_path.is_file() else None
+    if failure:
+        issues.append(failure["Error"])
 
     gpu = defaultdict(list)
     states = Counter()
@@ -140,7 +147,7 @@ def summarize(root):
             action_cpu[key].append(int(row["CpuTime100ns"]) / 10000)
     trend = {}
     duration = metadata["LongSessionSeconds"]
-    if duration >= 720:
+    if not issues and duration >= 720:
         for role in ("Core", "Settings"):
             trend[role] = {}
             role_rows = [row for row in rows if row["State"] == "alive" and row["Role"] == role]
@@ -154,9 +161,12 @@ def summarize(root):
                 after = median(int(row[metric]) for row in late)
                 trend[role][metric] = {"early_median": before, "late_median": after, "delta": after - before}
     return {
-        "exit": rounds[0],
+        "completed": not issues,
+        "issues": issues,
+        "exit": rounds[0] if len(rounds) == 1 else None,
+        "last_sample_ms": max(observed["Settings"], default=None),
         "verified_actions": verified_actions,
-        "sampling_delay_ms": stats(delays),
+        "sampling_delay_ms": stats(delays) if delays else {},
         "samples_more_than_one_interval_late": sum(delay >= 5000 for delay in delays),
         "stats": {"/".join(key): {metric: stats(values) for metric, values in group.items()}
                   for key, group in grouped.items()},
@@ -175,3 +185,5 @@ if __name__ == "__main__":
     directory = parser.parse_args().run_directory
     result = summarize(directory)
     (directory / "session-summary.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
+    if not result["completed"]:
+        raise SystemExit("Session incomplete. Partial statistics were saved to session-summary.json.")

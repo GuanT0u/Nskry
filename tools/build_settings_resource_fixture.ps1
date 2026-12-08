@@ -37,7 +37,7 @@ $insert = @'
 cmake -S $source -B $bin -G Ninja '-DCMAKE_BUILD_TYPE=Release' '-DCMAKE_TRY_COMPILE_CONFIGURATION=Release' `
     '-DBUILD_TESTING=OFF' '-DNSKRY_OCR_MODEL_ENGINE=OFF'
 if ($LASTEXITCODE -ne 0) { throw 'Fixture configuration failed.' }
-cmake --build $bin --target Nskry --parallel 6
+cmake --build $bin --target Nscry --parallel 6
 if ($LASTEXITCODE -ne 0) { throw 'Fixture build failed.' }
 Copy-Item -LiteralPath $winui -Destination (Join-Path $bin 'settings-poc') -Recurse
 [ordered]@{
@@ -46,6 +46,6 @@ Copy-Item -LiteralPath $winui -Destination (Join-Path $bin 'settings-poc') -Recu
     OriginalSha256 = $originalHash
     FixtureSha256 = (Get-FileHash -LiteralPath $file).Hash
     AddedMessageHandler = $insert
-    ReleaseCore = Get-FileHash -LiteralPath (Join-Path $bin 'Nskry.exe')
-    DefaultHeapSettings = Get-FileHash -LiteralPath (Join-Path $bin 'settings-poc/Nskry.Settings.exe')
+    ReleaseCore = Get-FileHash -LiteralPath (Join-Path $bin 'Nscry.exe')
+    DefaultHeapSettings = Get-FileHash -LiteralPath (Join-Path $bin 'settings-poc/Nscry.Settings.exe')
 } | ConvertTo-Json -Depth 3 | Set-Content -LiteralPath (Join-Path $out 'fixture.json') -Encoding utf8

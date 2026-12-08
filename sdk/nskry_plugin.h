@@ -1,13 +1,13 @@
 // ============================================================================
-// Nskry Plugin SDK — Public Header
+// Nscry Plugin SDK — Public Header
 // ============================================================================
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Additional permission: Nskry Independent Open-Source Plugin Exception 1.0.
-// See LICENSE, COPYING and PLUGIN_EXCEPTION in the Nskry source distribution.
+// Additional permission: Nscry Independent Open-Source Plugin Exception 1.0.
+// See LICENSE, COPYING and PLUGIN_EXCEPTION in the Nscry source distribution.
 // Independent open-source plugins may choose their own open-source license;
 // incorporating this public SDK material alone does not impose GPL on them.
 //
-// Include this file in your plugin project to develop Nskry plugins.
+// Include this file in your plugin project to develop Nscry plugins.
 // A plugin package is installed under %LOCALAPPDATA%\Nskry\plugins\<id>.
 // The host reads manifest.json before loading this DLL, normally on first use.
 //
@@ -30,12 +30,13 @@
 //   }
 
 #pragma once
+#include <stddef.h>
 
 #include <cstdint>
 #include <windows.h>
 #include <d3d11.h>
 
-#define NSKRY_VERSION L"0.5.2"
+#define NSKRY_VERSION L"0.5.3"
 #define NSKRY_PLUGIN_API_VERSION 2
 #define NSKRY_CALL __cdecl
 
@@ -98,7 +99,26 @@ struct NskryHostContext {
     void (*openBitmapEditor)(HBITMAP hbmp, int width, int height);
 
     uintptr_t            reserved[4]{};      // Must be zero
+    // Optional API 2 tail. Check structSize before reading. Only live desktop
+    // selections set this flag; image actions can pass synthetic bounds.
+    uint32_t             screenSelection{};
+    HWND                 selectionReturnHwnd{}; // Previous foreground window, may be null.
+    // Optional toolbar preview host. Tokens expire when the selection closes or a new preview starts.
+    uint64_t             selectionPreviewToken{};
+    HWND                 selectionPreviewOwner{}; // Optional owner for modal prompts
+    int32_t (*isSelectionPreviewCurrent)(uint64_t token){};
+    // Borrowed bitmap, copied synchronously. Null ends the pending preview without changing the selection.
+    int32_t (*completeSelectionPreview)(uint64_t token, HBITMAP bitmap){};
+    // Optional readable companion outside the selection. Failure leaves the pending
+    // preview active so the plugin can still submit its in-selection bitmap.
+    int32_t (*completeAdjacentSelectionPreview)(uint64_t token, HBITMAP bitmap){};
 };
+
+inline constexpr size_t NSKRY_HOST_CONTEXT_API2_BASE_SIZE = offsetof(NskryHostContext, screenSelection);
+inline constexpr size_t NSKRY_HOST_CONTEXT_SCREEN_SELECTION_SIZE = offsetof(NskryHostContext, selectionPreviewToken);
+inline constexpr size_t NSKRY_HOST_CONTEXT_SELECTION_PREVIEW_SIZE = offsetof(NskryHostContext, completeAdjacentSelectionPreview);
+// Optional export nskry_plugin_preview_selection_v1. Return zero to use the normal toolbar action.
+using NskryPreviewSelectionV1 = int32_t (NSKRY_CALL *)(const NskryHostContext*);
 
 // ---- Functions every plugin DLL must export ----
 

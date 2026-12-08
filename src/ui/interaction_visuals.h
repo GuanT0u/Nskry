@@ -29,9 +29,16 @@ enum class ButtonKeyContext {
     Annotation,
     ImageEditor
 };
+inline bool IsAnnotationDeleteKey(UINT message, WPARAM key) {
+    return message == WM_KEYDOWN && key == VK_DELETE && input::CurrentModifiers() == 0;
+}
 inline LRESULT CALLBACK CoreKeyRelay(HWND w, UINT m, WPARAM p, LPARAM l, UINT_PTR id, DWORD_PTR parent) {
     if (m == WM_KEYDOWN || m == WM_SYSKEYDOWN) {
         const bool editor = id == UINT_PTR(ButtonKeyContext::ImageEditor);
+        if (!editor && IsAnnotationDeleteKey(m, p)) {
+            SendMessageW(HWND(parent), m, p, l);
+            return 0;
+        }
         for (const auto *shortcutId :
              editor ? std::initializer_list<const wchar_t *>{L"core.editor.cancel", L"core.editor.confirm"}
                     : std::initializer_list<const wchar_t *>{L"core.cancel", L"core.undo", L"core.redo"})
@@ -111,8 +118,13 @@ inline Gdiplus::Color VisualColor(COLORREF c, int opacity) {
 inline void SelectionBorder(HDC dc, RECT rect) {
     const auto &s = SettingsManager::Instance().Interaction();
     Gdiplus::Graphics g(dc);
-    Gdiplus::Pen pen(VisualColor(s.borderColor, s.borderOpacity), Gdiplus::REAL(s.borderWidth));
-    pen.SetDashStyle(s.dashed ? Gdiplus::DashStyleDash : Gdiplus::DashStyleSolid);
+    const auto width = static_cast<Gdiplus::REAL>(s.borderWidth);
+    Gdiplus::Pen pen(VisualColor(s.borderColor, s.borderOpacity), width);
+    if (s.dashed) {
+        // Convert pixel lengths to GDI+ pen-width units so a thin border keeps the same spacing.
+        const Gdiplus::REAL dashPattern[] = {4.0f / width, 3.0f / width};
+        pen.SetDashPattern(dashPattern, 2);
+    }
     pen.SetAlignment(Gdiplus::PenAlignmentInset);
     g.DrawRectangle(&pen, Gdiplus::Rect(int(rect.left), int(rect.top), int((std::max)(0L, rect.right - rect.left - 1)),
                                         int((std::max)(0L, rect.bottom - rect.top - 1))));

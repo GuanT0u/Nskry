@@ -95,7 +95,7 @@ std::wstring FetchTranslation(const OnlineRequest &input, HANDLE cancel, unsigne
     State state;
     std::array<char, 32768> buffer{};
     Session session;
-    session.value = WinHttpOpen(L"Nskry-Translation/0.3", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+    session.value = WinHttpOpen(L"Nscry-Translation/0.3", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
                                 WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, WINHTTP_FLAG_ASYNC);
     Require(session.value && WinHttpSetTimeouts(session.value, 8000, 8000, 15000, 15000),
             L"Could not initialize HTTPS transport.");

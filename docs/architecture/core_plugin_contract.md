@@ -1,4 +1,4 @@
-# Nskry 基础能力与插件边界（2026-10-08）
+# Nscry 基础能力与插件边界（2026-10-08）
 
 状态：当前 API 2 的规范与实现核对。本文件是二次规划的补充，以实际版本化 SDK 为执行契约。
 “计划”条目不是已经可调用的接口；不改变 installed != loaded、设置按需创建或重启应用更新原则。
@@ -33,7 +33,7 @@ Core 负责解析、兼容和生命周期，基础截图的安装及运行成本
 裁剪/标注是多种图像功能共有的能力，确定并入 Core，不再拆一个“必须安装的编辑插件”。
 不为已确定的基础编辑窗口增加前置安装链；这不禁止其他独立、边界清晰的服务插件成为前置。
 当前编辑实现历史文件名为
-`src/ui/long_image_crop_window.*`，但它由 Nskry.exe 编译，不属于 `plugins/nskry-scroll/`。
+`src/ui/long_image_crop_window.*`，但它由 Nscry.exe 编译，不属于 `plugins/nskry-scroll/`。
 窗口标题已改为 Image editor / Crop；名称迁移不是功能或 ABI 依赖。
 区段编辑使用非破坏坐标映射；只在导出时物化像素。裁剪后的图像动作没有可回溯的实时窗口来源，
 `sourceHwnd` 为 null，`capturedRegion` 仅作为结果页放置锚点，不得据此继续采集编辑器窗口。

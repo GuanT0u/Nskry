@@ -1,4 +1,4 @@
-# Nskry OCR 第二阶段优化 Proposal
+# Nscry OCR 第二阶段优化 Proposal
 ## 候选结果仲裁、局部漏字恢复与可观测性
 
 > 历史 Windows OCR 仲裁设计。2026-10-12：独立候选、空间对齐和仲裁已实现；
@@ -7,7 +7,7 @@
 > 和 [原生 worker 报告](../report/devProgress/ocr_native_worker_implementation_report.md)。
 > Explorer 实际列名是“类型”；本文“类别”示例只用于通用短标签逻辑，不再作为该图片的正确预期。
 
-- **适用项目：** Nskry
+- **适用项目：** Nscry
 - **主要模块：** `plugins/nskry-ocr`
 - **主要实现文件：** `plugins/nskry-ocr/src/nskry_ocr.cpp`
 - **前置方案：** `docs/Proposal/nskry_ocr_optimization_spec.md`
@@ -1121,7 +1121,7 @@ engine instability
 和：
 
 ```text
-Nskry arbitration instability
+Nscry arbitration instability
 ```
 
 区分开。
@@ -1594,4 +1594,4 @@ Final Result
 
 > **不要为了少量困难图片，让所有 OCR 请求都支付 3 次 Windows OCR 的成本。**
 
-先把“已经识别出来的正确候选能不能被 Nskry 正确选中”解决，再考虑增加更多图像预处理。
+先把“已经识别出来的正确候选能不能被 Nscry 正确选中”解决，再考虑增加更多图像预处理。

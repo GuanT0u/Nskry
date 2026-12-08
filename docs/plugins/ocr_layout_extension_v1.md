@@ -1,6 +1,6 @@
 # 本地布局 OCR v1
 
-Nskry 0.5.1 起提供可选的 API 2 扩展。入口见 `sdk/nskry_ocr_layout.h`。
+Nscry 0.5.1 起提供可选的 API 2 扩展。入口见 `sdk/nskry_ocr_layout.h`。
 已有 `NskryHostContext`、纯文本 OCR v1 与文字翻译交接 v1 保持原有 ABI。
 
 - Provider 的 manifest 声明 `extensions.ocr_layout = 1`，采用 `on_demand`，

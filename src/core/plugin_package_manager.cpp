@@ -1,5 +1,6 @@
 #include "core/plugin_package_manager.h"
 #include "core/json.h"
+#include "core/translation_package_policy.h"
 #include "pch.h"
 #include "update/package_verifier.h"
 
@@ -9,6 +10,28 @@
 
 namespace nskry {
 namespace {
+
+// One lock per profile, shared by Core and standalone package commands.
+class PackageTransaction {
+public:
+    explicit PackageTransaction(const std::wstring &stagingRoot) {
+        const auto path = stagingRoot + L"\\package-transaction.lock";
+        for (int attempt = 0; attempt < 40; ++attempt) {
+            m_file = ::CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_ALWAYS,
+                                   FILE_ATTRIBUTE_NORMAL, nullptr);
+            if (m_file != INVALID_HANDLE_VALUE || ::GetLastError() != ERROR_SHARING_VIOLATION) break;
+            ::Sleep(25);
+        }
+    }
+    ~PackageTransaction() {
+        if (*this) ::CloseHandle(m_file);
+    }
+    PackageTransaction(const PackageTransaction &) = delete;
+    PackageTransaction &operator=(const PackageTransaction &) = delete;
+    explicit operator bool() const { return m_file != INVALID_HANDLE_VALUE; }
+private:
+    HANDLE m_file = INVALID_HANDLE_VALUE;
+};
 
 bool EnsureDirectory(const std::wstring &path) {
     return !path.empty() && (::CreateDirectoryW(path.c_str(), nullptr) || ::GetLastError() == ERROR_ALREADY_EXISTS);
@@ -87,33 +110,23 @@ std::wstring QuoteArgument(const std::wstring &value) {
 }
 
 bool IsSafeRelativeStagingPath(const std::wstring &path) {
-    return path.rfind(L"staging/pending-updates/", 0) == 0 && path.find(L"..") == std::wstring::npos &&
-           path.find_first_of(L"\\:") == std::wstring::npos;
+    constexpr std::wstring_view prefix = L"staging/pending-updates/";
+    if (!path.starts_with(prefix))
+        return false;
+    const auto name = std::wstring_view(path).substr(prefix.size());
+    return !name.empty() && name != L"." && name != L".." &&
+           name.find_first_of(L"/\\:") == name.npos && name.back() != L'.' && name.back() != L' ';
 }
 
-// Older translation packages have no variant metadata. The worker file is
-// also what the translation plugin uses to expose its offline mode.
-bool PreservesOfflineTranslation(const std::wstring &id, const std::wstring &installed,
-                                 const std::wstring &replacement, std::wstring *error) {
-    if (id != L"nskry-translate")
-        return true;
-    constexpr auto worker = L"\\engine\\nskry-translate-worker.exe";
-    const DWORD current = ::GetFileAttributesW((installed + worker).c_str());
-    if (current == INVALID_FILE_ATTRIBUTES) {
-        const auto failure = ::GetLastError();
-        if (failure == ERROR_FILE_NOT_FOUND || failure == ERROR_PATH_NOT_FOUND)
-            return true;
-        if (error) *error = L"Unable to check the installed offline translation engine.";
-        return false;
-    }
-    if (current & FILE_ATTRIBUTE_DIRECTORY)
-        return true;
-    const DWORD next = ::GetFileAttributesW((replacement + worker).c_str());
-    if (next != INVALID_FILE_ATTRIBUTES && !(next & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)))
-        return true;
-    if (error) *error = L"This package would remove offline translation. Choose the offline package, or uninstall Translation and restart before installing the online-only package.";
-    return false;
+bool CheckManagedDirectory(const std::wstring &path, bool &exists) {
+    const auto attributes = ::GetFileAttributesW(path.c_str());
+    exists = attributes != INVALID_FILE_ATTRIBUTES;
+    if (exists)
+        return (attributes & FILE_ATTRIBUTE_DIRECTORY) && !(attributes & FILE_ATTRIBUTE_REPARSE_POINT);
+    const auto failure = ::GetLastError();
+    return failure == ERROR_FILE_NOT_FOUND || failure == ERROR_PATH_NOT_FOUND;
 }
+
 
 } // namespace
 
@@ -132,7 +145,9 @@ bool PluginPackageManager::Initialize() {
     m_updatesRoot = m_stagingRoot + L"\\pending-updates";
     m_rollbackRoot = m_stagingRoot + L"\\rollback";
     m_pendingPath = m_stagingRoot + L"\\pending-operations.json";
-    return EnsureDirectories();
+    if (!EnsureDirectories()) return false;
+    const PackageTransaction transaction(m_stagingRoot);
+    return transaction && m_registry.Load();
 }
 
 bool PluginPackageManager::EnsureDirectories() const {
@@ -281,8 +296,9 @@ PluginPackageResult PluginPackageManager::InstallWithOcrProvider(const std::wstr
     auto feature = PreparePackage(path, m_registry.AppRoot(), &result.message);
     if (!feature) return result;
     if (feature->manifest.ocrLayoutClientApi && !m_registry.ResolveOcr()) {
-        if (!PreservesOfflineTranslation(feature->manifest.id, TargetPathForId(feature->manifest.id),
-                                         feature->path, &result.message))
+        const auto target = TargetPathForId(feature->manifest.id, &result.message);
+        if (target.empty() || CheckTranslationReplacement(feature->manifest.id, target, feature->path,
+                                                          result.message) != ReplacementCheck::Allow)
             return result;
         if (m_registry.Find(L"nskry-ocr-provider")) {
             result.message = L"Enable or repair the installed OCR provider, then retry.";
@@ -362,9 +378,15 @@ PluginPackageResult PluginPackageManager::InstallPrepared(const std::shared_ptr<
         cleanupStage();
         return result;
     }
+    const PackageTransaction transaction(m_stagingRoot);
+    if (!transaction || !m_registry.Load()) {
+        result.message = L"Unable to open the plugin package transaction. Retry in a moment.";
+        return result;
+    }
     result.pluginId = manifest.id;
-    const std::wstring target = TargetPathForId(manifest.id);
-    if (!PreservesOfflineTranslation(manifest.id, target, stage, &result.message))
+    const std::wstring target = TargetPathForId(manifest.id, &result.message);
+    if (target.empty() || CheckTranslationReplacement(manifest.id, target, stage,
+                                                      result.message) != ReplacementCheck::Allow)
         return result;
 
     std::vector<PendingOperation> pending;
@@ -383,14 +405,10 @@ PluginPackageResult PluginPackageManager::InstallPrepared(const std::shared_ptr<
             cleanupStage();
             return result;
         }
-        std::vector<PendingOperation> operations;
-        if (!ReadPending(operations)) {
-            result.message = L"Unable to read pending plugin operations.";
-            DeleteTree(m_updatesRoot, updateStage);
-            return result;
-        }
+        auto &operations = pending;
         // Keep only the newest staged update for a plugin. This also prevents
         // repeated development installs from applying obsolete packages first.
+        std::vector<std::wstring> obsoleteStages;
         std::erase_if(operations, [&](const PendingOperation &pending) {
             if (pending.type != PendingType::Update || pending.pluginId != manifest.id ||
                 !IsSafeRelativeStagingPath(pending.stagedPath))
@@ -398,10 +416,8 @@ PluginPackageResult PluginPackageManager::InstallPrepared(const std::shared_ptr<
             std::wstring relative = pending.stagedPath;
             std::replace(relative.begin(), relative.end(), L'/', L'\\');
             const std::wstring obsoleteStage = m_registry.AppRoot() + L"\\" + relative;
-            if (IsChildOf(m_updatesRoot, obsoleteStage) &&
-                ::GetFileAttributesW(obsoleteStage.c_str()) != INVALID_FILE_ATTRIBUTES) {
-                DeleteTree(m_updatesRoot, obsoleteStage);
-            }
+            if (IsChildOf(m_updatesRoot, obsoleteStage))
+                obsoleteStages.push_back(obsoleteStage);
             return true;
         });
         operations.push_back({PendingType::Update, manifest.id,
@@ -411,9 +427,11 @@ PluginPackageResult PluginPackageManager::InstallPrepared(const std::shared_ptr<
             DeleteTree(m_updatesRoot, updateStage);
             return result;
         }
+        for (const auto &obsoleteStage : obsoleteStages)
+            DeleteTree(m_updatesRoot, obsoleteStage);
         result.success = true;
         result.restartRequired = true;
-        result.message = L"Plugin update is staged and will apply when Nskry restarts.";
+        result.message = L"Plugin update is staged and will apply when Nscry restarts.";
         return result;
     }
 
@@ -433,9 +451,19 @@ PluginPackageResult PluginPackageManager::InstallPrepared(const std::shared_ptr<
     return result;
 }
 
+bool PluginPackageManager::SetEnabled(const std::wstring &pluginId, bool enabled) {
+    const PackageTransaction transaction(m_stagingRoot);
+    return transaction && m_registry.Load() && m_registry.SetEnabled(pluginId, enabled);
+}
+
 PluginPackageResult PluginPackageManager::Uninstall(const std::wstring &pluginId) {
     PluginPackageResult result;
     result.pluginId = pluginId;
+    const PackageTransaction transaction(m_stagingRoot);
+    if (!transaction || !m_registry.Load()) {
+        result.message = L"Unable to open the plugin package transaction. Retry in a moment.";
+        return result;
+    }
     if (!PluginManifest::IsSafePluginId(pluginId) || !m_registry.Find(pluginId)) {
         result.message = L"Plugin is not installed.";
         return result;
@@ -453,7 +481,7 @@ PluginPackageResult PluginPackageManager::Uninstall(const std::wstring &pluginId
     }
     result.success = true;
     result.restartRequired = true;
-    result.message = L"Plugin removal is scheduled for the next Nskry restart.";
+    result.message = L"Plugin removal is scheduled for the next Nscry restart.";
     return result;
 }
 
@@ -493,8 +521,10 @@ bool PluginPackageManager::CheckOcrChange(const std::wstring &id, const PluginMa
 
 bool PluginPackageManager::ReadPending(std::vector<PendingOperation> &operations) const {
     operations.clear();
-    if (::GetFileAttributesW(m_pendingPath.c_str()) == INVALID_FILE_ATTRIBUTES)
-        return true;
+    if (::GetFileAttributesW(m_pendingPath.c_str()) == INVALID_FILE_ATTRIBUTES) {
+        const auto failure = ::GetLastError();
+        return failure == ERROR_FILE_NOT_FOUND || failure == ERROR_PATH_NOT_FOUND;
+    }
     json::Value root;
     if (!json::ParseUtf8File(m_pendingPath, root) || !root.IsObject())
         return false;
@@ -516,9 +546,9 @@ bool PluginPackageManager::ReadPending(std::vector<PendingOperation> &operations
 
 bool PluginPackageManager::WritePending(const std::vector<PendingOperation> &operations) const {
     if (operations.empty()) {
-        if (::GetFileAttributesW(m_pendingPath.c_str()) != INVALID_FILE_ATTRIBUTES)
-            return ::DeleteFileW(m_pendingPath.c_str()) != FALSE;
-        return true;
+        if (::DeleteFileW(m_pendingPath.c_str()))
+            return true;
+        return ::GetLastError() == ERROR_FILE_NOT_FOUND;
     }
     std::wostringstream output;
     output << L"{\n  \"operations\": [";
@@ -535,8 +565,16 @@ bool PluginPackageManager::WritePending(const std::vector<PendingOperation> &ope
     std::string bytes;
     if (!json::ToUtf8(output.str(), bytes))
         return false;
-    std::ofstream file(m_pendingPath, std::ios::binary | std::ios::trunc);
-    return file && static_cast<bool>(file.write(bytes.data(), static_cast<std::streamsize>(bytes.size())));
+    wchar_t temporary[MAX_PATH]{};
+    if (!::GetTempFileNameW(m_stagingRoot.c_str(), L"ops", 0, temporary))
+        return false;
+    std::ofstream file(temporary, std::ios::binary | std::ios::trunc);
+    file.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+    file.close();
+    if (file && ::MoveFileExW(temporary, m_pendingPath.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+        return true;
+    ::DeleteFileW(temporary);
+    return false;
 }
 
 std::vector<std::pair<std::wstring, PluginRestartAction>> PluginPackageManager::PendingRestartActions() const {
@@ -552,10 +590,16 @@ std::vector<std::pair<std::wstring, PluginRestartAction>> PluginPackageManager::
 }
 
 bool PluginPackageManager::ApplyPendingOperations(std::wstring *error) {
+    const PackageTransaction transaction(m_stagingRoot);
+    if (!transaction || !m_registry.Load()) {
+        if (error) *error = L"Unable to open the plugin package transaction. Retry in a moment.";
+        return false;
+    }
     std::vector<PendingOperation> operations;
     if (!ReadPending(operations))
         return false;
     std::vector<PendingOperation> remaining;
+    std::vector<std::wstring> rejectedStages;
     bool success = true;
     for (const PendingOperation &operation : operations) {
         if (!m_registry.Load()) return false;
@@ -563,31 +607,32 @@ bool PluginPackageManager::ApplyPendingOperations(std::wstring *error) {
         PluginManifest staged;
         const bool updating = operation.type == PendingType::Update;
         const auto stage = (std::filesystem::path(m_registry.AppRoot()) / operation.stagedPath).make_preferred().wstring();
-        const bool valid = !updating ||
-            (PluginManifest::LoadFromFile(stage + L"\\manifest.json", staged, &dependency.message) &&
-             staged.id == operation.pluginId && staged.IsCompatibleWithHost(&dependency.message));
-        if (valid && updating && !PreservesOfflineTranslation(operation.pluginId, TargetPathForId(operation.pluginId),
-                                                   stage, &dependency.message)) {
-            // An older Core may have queued this update. A later restart
-            // after explicit removal must never activate this rejected package.
-            const DWORD attributes = ::GetFileAttributesW(stage.c_str());
-            if (attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY) &&
-                !(attributes & FILE_ATTRIBUTE_REPARSE_POINT) &&
-                std::filesystem::path(stage).parent_path() == std::filesystem::path(m_updatesRoot))
-                DeleteTree(m_updatesRoot, stage);
+        const auto target = TargetPathForId(operation.pluginId, &dependency.message);
+        const auto stageAttributes = updating ? ::GetFileAttributesW(stage.c_str()) : 0;
+        const bool valid = !target.empty() && (!updating ||
+            (stageAttributes != INVALID_FILE_ATTRIBUTES && (stageAttributes & FILE_ATTRIBUTE_DIRECTORY) &&
+             !(stageAttributes & FILE_ATTRIBUTE_REPARSE_POINT) &&
+             PluginManifest::LoadFromFile(stage + L"\\manifest.json", staged, &dependency.message) &&
+             staged.id == operation.pluginId && staged.IsCompatibleWithHost(&dependency.message)));
+        const auto check = valid && updating
+            ? CheckTranslationReplacement(operation.pluginId, target, stage, dependency.message)
+            : ReplacementCheck::Allow;
+        if (check == ReplacementCheck::Reject) {
+            rejectedStages.push_back(stage);
             if (error && error->empty()) *error = dependency.message;
             success = false;
             continue;
         }
-        if (!valid || !CheckOcrChange(operation.pluginId, updating ? &staged : nullptr, {}, dependency)) {
+        if (!valid || check == ReplacementCheck::Retry ||
+            !CheckOcrChange(operation.pluginId, updating ? &staged : nullptr, {}, dependency)) {
             if (error && error->empty()) *error = dependency.message;
             remaining.push_back(operation);
             success = false;
             continue;
         }
         std::wstring operationError;
-        const bool applied = operation.type == PendingType::Update ? ApplyUpdate(operation, &operationError)
-                                                                   : ApplyDelete(operation, &operationError);
+        const bool applied = updating ? ApplyUpdate(stage, target, &operationError)
+                                      : ApplyDelete(target, &operationError);
         if (!applied) {
             success = false;
             remaining.push_back(operation);
@@ -595,22 +640,23 @@ bool PluginPackageManager::ApplyPendingOperations(std::wstring *error) {
                 *error = operationError;
         }
     }
-    return WritePending(remaining) && success;
+    if (!WritePending(remaining))
+        return false;
+    for (const auto &stage : rejectedStages)
+        DeleteTree(m_updatesRoot, stage);
+    return m_registry.Load() && success;
 }
 
-bool PluginPackageManager::ApplyUpdate(const PendingOperation &operation, std::wstring *error) {
-    if (!IsSafeRelativeStagingPath(operation.stagedPath)) {
-        if (error)
-            *error = L"Pending update path is invalid.";
-        return false;
-    }
-    std::wstring relativeStage = operation.stagedPath;
-    std::replace(relativeStage.begin(), relativeStage.end(), L'/', L'\\');
-    const std::wstring stage = m_registry.AppRoot() + L"\\" + relativeStage;
-    const std::wstring target = TargetPathForId(operation.pluginId);
+bool PluginPackageManager::ApplyUpdate(const std::wstring &stage, const std::wstring &target, std::wstring *error) {
     if (!IsChildOf(m_updatesRoot, stage) || ::GetFileAttributesW(stage.c_str()) == INVALID_FILE_ATTRIBUTES) {
         if (error)
             *error = L"Pending update files are missing.";
+        return false;
+    }
+    bool targetExists = false;
+    if (!CheckManagedDirectory(target, targetExists)) {
+        if (error)
+            *error = L"The current plugin directory is unavailable.";
         return false;
     }
     const std::wstring backup = CreateStagingDirectory(m_rollbackRoot, L"bak");
@@ -620,7 +666,6 @@ bool PluginPackageManager::ApplyUpdate(const PendingOperation &operation, std::w
         return false;
     }
 
-    const bool targetExists = ::GetFileAttributesW(target.c_str()) != INVALID_FILE_ATTRIBUTES;
     if (targetExists && !::MoveFileExW(target.c_str(), backup.c_str(), MOVEFILE_WRITE_THROUGH)) {
         if (error)
             *error = L"Unable to preserve the current plugin for rollback.";
@@ -640,11 +685,9 @@ bool PluginPackageManager::ApplyUpdate(const PendingOperation &operation, std::w
     return true;
 }
 
-bool PluginPackageManager::ApplyDelete(const PendingOperation &operation, std::wstring *error) {
-    const std::wstring target = TargetPathForId(operation.pluginId);
-    if (::GetFileAttributesW(target.c_str()) == INVALID_FILE_ATTRIBUTES)
-        return true;
-    if (!DeleteTree(m_registry.PluginRoot(), target)) {
+bool PluginPackageManager::ApplyDelete(const std::wstring &target, std::wstring *error) {
+    bool exists = false;
+    if (!CheckManagedDirectory(target, exists) || (exists && !DeleteTree(m_registry.PluginRoot(), target))) {
         if (error)
             *error = L"Unable to remove plugin files.";
         return false;
@@ -652,8 +695,21 @@ bool PluginPackageManager::ApplyDelete(const PendingOperation &operation, std::w
     return true;
 }
 
-std::wstring PluginPackageManager::TargetPathForId(const std::wstring &pluginId) const {
-    return PluginManifest::IsSafePluginId(pluginId) ? m_registry.PluginRoot() + L"\\" + pluginId : std::wstring{};
+std::wstring PluginPackageManager::TargetPathForId(const std::wstring &pluginId, std::wstring *error) const {
+    const auto *record = m_registry.Find(pluginId);
+    const auto &root = m_registry.PluginRoot();
+    const auto defaultPath = root + L"\\" + pluginId;
+    if (!record)
+        return defaultPath;
+    const auto path = std::filesystem::path(record->installPath).make_preferred().wstring();
+    bool exists = false;
+    if (IsChildOf(root, path) && path.find_first_of(L"\\/:", root.size() + 1) == path.npos &&
+        path.back() != L'.' && path.back() != L' ' && CheckManagedDirectory(path, exists) &&
+        (exists || _wcsicmp(defaultPath.c_str(), path.c_str()) == 0))
+        return path;
+    if (error)
+        *error = L"The registered plugin directory is unavailable or outside the managed plugin directory.";
+    return {};
 }
 
 } // namespace nskry

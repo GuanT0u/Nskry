@@ -678,7 +678,7 @@ std::unique_ptr<Recognition> RunOcr(HBITMAP bitmap, int width, int height, uint6
 } // namespace
 extern "C" NSKRY_API const NskryPluginInfo* NSKRY_CALL nskry_plugin_info() {
     static const NskryPluginInfo info{sizeof(info), 2, L"OCR Provider", L"nskry-ocr-provider", L"1.0.0",
-                                      L"Nskry Team", L"Local image recognition", nullptr, 0, {}};
+                                      L"Nscry Team", L"Local image recognition", nullptr, 0, {}};
     return &info;
 }
 extern "C" NSKRY_API int32_t NSKRY_CALL nskry_plugin_init(const NskryHostContext*) { return 1; }

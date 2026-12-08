@@ -177,7 +177,7 @@ void ShowOnlineSettings(HINSTANCE module, HWND owner, Provider provider) {
     EnableWindow(model, provider == Provider::OpenAI);
     EnableWindow(legacy, provider == Provider::OpenAI);
     Layout(settings, state);
-    desktop_style::StyleButtons(settings, plugin_ui::preferences.theme);
+    desktop_style::StyleButtons(settings, plugin_ui::preferences.theme, 1, 3);
     plugin_ui::AttachTabNavigation(settings);
     ShowWindow(settings, SW_SHOW);
 }

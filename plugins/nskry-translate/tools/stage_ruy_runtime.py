@@ -5,10 +5,46 @@ import shutil
 
 import pefile
 
+SYSTEM_DLLS = {
+    "advapi32.dll", "bcrypt.dll", "iphlpapi.dll", "kernel32.dll", "ole32.dll",
+    "oleaut32.dll", "propsys.dll", "rpcrt4.dll", "user32.dll", "version.dll", "ws2_32.dll",
+}
+CENTRAL_CRT = {"ucrtbase.dll", "vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll"}
+OS_API_SETS = ("api-ms-win-core-", "api-ms-win-crt-")
+FORBIDDEN = ("cudnn", "cublas", "nvcuda", "libiomp", "mkl", "libssl", "libcrypto")
+
 
 def imports(binary):
     return [item for directory in ("DIRECTORY_ENTRY_IMPORT", "DIRECTORY_ENTRY_DELAY_IMPORT")
             for item in getattr(binary, directory, [])]
+
+
+def validate_native_dependencies(internal, use_system_crt):
+    root = internal.parent
+    system_dlls = SYSTEM_DLLS | CENTRAL_CRT if use_system_crt else SYSTEM_DLLS
+    for path in root.rglob("*"):
+        if not path.is_file() or path.suffix.lower() not in {".dll", ".pyd", ".exe"}:
+            continue
+        with pefile.PE(str(path), fast_load=True) as binary:
+            binary.parse_data_directories(directories=[
+                pefile.DIRECTORY_ENTRY["IMAGE_DIRECTORY_ENTRY_IMPORT"],
+                pefile.DIRECTORY_ENTRY["IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT"],
+            ])
+            dependencies = {library.dll.decode("ascii").lower() for library in imports(binary)}
+        relative = path.relative_to(root)
+        if path.name.lower().startswith(FORBIDDEN) or any(name.startswith(FORBIDDEN) for name in dependencies):
+            raise SystemExit(f"Unexpected native dependency in {relative}")
+
+        # The bootloader adds _internal. Extension modules can load from
+        # their own directory, and NumPy's hook exposes its wheel-private DLLs.
+        directories = {path.parent, internal, root}
+        if path.is_relative_to(internal / "numpy") or path.parent == internal / "numpy.libs":
+            directories.add(internal / "numpy.libs")
+        for name in sorted(dependencies):
+            if name in system_dlls or name.startswith(OS_API_SETS):
+                continue
+            if not any((directory / name).is_file() for directory in directories):
+                raise SystemExit(f"Missing native dependency {name} imported by {relative}")
 
 
 def stage_runtime(internal, cpu_library, use_system_crt):
@@ -27,32 +63,17 @@ def stage_runtime(internal, cpu_library, use_system_crt):
     if not required or required - exports:
         raise SystemExit("The CPU DLL does not export all names required by the Python extension")
 
-    replaced = {"ctranslate2.dll", "cudnn64_9.dll", "libiomp5md.dll"}
-    forbidden = (b"cudnn", b"cublas", b"nvcuda", b"libiomp", b"mkl", b"libssl", b"libcrypto")
-    binaries = list(internal.rglob("*")) + [internal.parent / "nskry-translate-worker.exe"]
-    for path in binaries:
-        if path.suffix.lower() not in {".dll", ".pyd", ".exe"}:
-            continue
-        if path.parent == package and path.name in replaced:
-            continue
-        binary = pefile.PE(str(path))
-        if path.name.lower().encode("utf-8").startswith(forbidden) or any(
-                library.dll.lower().startswith(forbidden) for library in imports(binary)):
-            raise SystemExit(f"Unexpected native dependency in {path.relative_to(internal.parent)}")
-    if any(library.dll.lower().startswith(forbidden) for library in imports(replacement)):
-        raise SystemExit("Replacement library imports a dependency excluded from the offline runtime")
-
     shutil.copyfile(cpu_library, package / "ctranslate2.dll")
-    for name in replaced - {"ctranslate2.dll"}:
+    for name in ("cudnn64_9.dll", "libiomp5md.dll"):
         (package / name).unlink(missing_ok=True)
     if use_system_crt:
-        # Nskry targets Windows 10+ with OS API sets and a central x64 VC++
+        # Nscry targets Windows 10+ with OS API sets and a central x64 VC++
         # redistributable. Leave vendor-private binaries inside their wheels.
-        central_crt = {"ucrtbase.dll", "vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll"}
         for path in internal.glob("*.dll"):
             name = path.name.lower()
-            if name in central_crt or name.startswith(("api-ms-win-core-", "api-ms-win-crt-")):
+            if name in CENTRAL_CRT or name.startswith(OS_API_SETS):
                 path.unlink()
+    validate_native_dependencies(internal, use_system_crt)
 
 
 if __name__ == "__main__":

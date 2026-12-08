@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Additional permission: Nskry Independent Open-Source Plugin Exception 1.0.
+// Additional permission: Nscry Independent Open-Source Plugin Exception 1.0.
 #pragma once
 
 #include "nskry_ui_preferences.h"
@@ -40,6 +40,8 @@ inline Palette Colors(NskryUiTheme theme) noexcept {
         return {::GetSysColor(COLOR_WINDOW), face, face, text, text, ::GetSysColor(COLOR_GRAYTEXT),
                 ::GetSysColor(COLOR_HIGHLIGHT), ::GetSysColor(COLOR_HIGHLIGHTTEXT), face, text};
     }
+    if (theme == NSKRY_UI_THEME_SYSTEM)
+        theme = ResolveTheme({});
     if (theme == NSKRY_UI_THEME_DARK)
         return {RGB(32,32,32), RGB(43,43,43), RGB(60,60,60), RGB(131,131,131),
                 RGB(245,245,245), RGB(198,198,198), RGB(160,205,255), RGB(24,24,24),
@@ -130,11 +132,15 @@ inline LRESULT CALLBACK ButtonProc(HWND window, UINT message, WPARAM wp, LPARAM 
         break;
     }
     case WM_MOUSELEAVE:
+    case WM_SYSCOLORCHANGE:
+    case WM_THEMECHANGED:
+    case WM_DPICHANGED_AFTERPARENT:
     case BM_SETSTATE:
     case WM_ENABLE:
     case WM_SETFOCUS:
     case WM_KILLFOCUS:
     case WM_UPDATEUISTATE:
+    case WM_SETTEXT:
         ::InvalidateRect(window, nullptr, FALSE);
         break;
     case WM_NCDESTROY:

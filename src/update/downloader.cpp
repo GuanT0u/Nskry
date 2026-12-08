@@ -77,7 +77,7 @@ bool Fetch(const std::wstring &url, size_t limit, const std::function<bool(const
     std::wstring host(c.lpszHostName, c.dwHostNameLength), object(c.lpszUrlPath, c.dwUrlPathLength);
     if (c.dwExtraInfoLength)
         object.append(c.lpszExtraInfo, c.dwExtraInfoLength);
-    InternetHandle session{WinHttpOpen(L"Nskry/0.5", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME,
+    InternetHandle session{WinHttpOpen(L"Nscry/0.5", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME,
                                        WINHTTP_NO_PROXY_BYPASS, WINHTTP_FLAG_ASYNC)};
     if (!session.value || !WinHttpSetTimeouts(session.value, 8000, 8000, 15000, 15000)) {
         Error(error, L"Unable to initialize bounded HTTPS transport.");

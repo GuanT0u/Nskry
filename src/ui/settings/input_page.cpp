@@ -36,7 +36,8 @@ InputPage::InputPage(HWND parent, std::vector<ShortcutDefinition> definitions, b
         c.lpszClassName = L"NskryInputPage";
         RegisterClassW(&c);
     });
-    m_hwnd = CreateWindowExW(WS_EX_CONTROLPARENT, L"NskryInputPage", L"", WS_CHILD | WS_VSCROLL | WS_CLIPCHILDREN, 0, 0, 10, 10, parent,
+    const DWORD style = WS_CHILD | WS_CLIPCHILDREN | (m_jumps ? 0 : WS_VSCROLL);
+    m_hwnd = CreateWindowExW(WS_EX_CONTROLPARENT, L"NskryInputPage", L"", style, 0, 0, 10, 10, parent,
                              nullptr, GetModuleHandleW(nullptr), this);
     auto create = [&](const wchar_t *cls, const std::wstring &text, DWORD style, int id) {
         HWND w = CreateWindowExW(0, cls, text.c_str(), WS_CHILD | WS_VISIBLE | style, 0, 0, 10, 10, m_hwnd,
@@ -92,16 +93,16 @@ void InputPage::CreateRow(size_t i) {
         SendMessageW(w, WM_SETFONT, WPARAM(m_font ? m_font : GetStockObject(DEFAULT_GUI_FONT)), FALSE);
         return w;
     };
-    row.label = create(L"STATIC", row.definition.label, SS_NOPREFIX, 0);
-    if (!m_values.contains(row.definition.id))
-        m_values[row.definition.id] = row.definition.defaultShortcut;
-    const auto &value = m_values[row.definition.id];
-    row.display = create(L"STATIC", value.empty() ? UiText(L"Not set", L"未设置") : value, SS_CENTERIMAGE, 0);
+    if (!m_jumps) {
+        row.label = create(L"STATIC", row.definition.label, SS_NOPREFIX, 0);
+        const auto &value = m_values.try_emplace(row.definition.id, row.definition.defaultShortcut).first->second;
+        row.display = create(L"STATIC", value.empty() ? UiText(L"Not set", L"未设置") : value, SS_CENTERIMAGE, 0);
+    }
     row.record = create(L"BUTTON", m_jumps ? UiText(L"Shortcut · ", L"快捷键 · ") + row.definition.label : UiText(L"Record", L"录制"),
                         BS_PUSHBUTTON | WS_TABSTOP, 10000);
     SetWindowLongPtrW(row.record, GWLP_USERDATA, LONG_PTR(i + 1));
     if (!m_jumps) {
-        row.edit = create(L"EDIT", value, WS_BORDER | ES_AUTOHSCROLL | WS_TABSTOP, 30000);
+        row.edit = create(L"EDIT", m_values.at(row.definition.id), WS_BORDER | ES_AUTOHSCROLL | WS_TABSTOP, 30000);
         ShowWindow(row.edit, SW_HIDE);
         SetWindowSubclass(row.edit, EditProc, i, DWORD_PTR(this));
         row.type = create(L"BUTTON", UiText(L"Type", L"输入"), BS_PUSHBUTTON | WS_TABSTOP, 10001);
@@ -214,28 +215,27 @@ void InputPage::Layout() {
     const int w = r.right;
     m_extraRowHeight = !m_jumps && w < 616 ? 30 : 0;
     m_height = m_baseHeight + static_cast<int>(m_rows.size()) * m_extraRowHeight;
-    m_scroll = std::clamp(m_scroll, 0, (std::max)(0, m_height - static_cast<int>(r.bottom)));
-    SCROLLINFO si{
-        sizeof(si), SIF_RANGE | SIF_PAGE | SIF_POS, 0, (std::max)(0, m_height - 1), UINT((std::max)(0L, r.bottom)),
-        m_scroll};
-    SetScrollInfo(m_hwnd, SB_VERT, &si, TRUE);
+    if (!m_jumps) {
+        m_scroll = std::clamp(m_scroll, 0, (std::max)(0, m_height - static_cast<int>(r.bottom)));
+        SCROLLINFO info{sizeof(info), SIF_RANGE | SIF_PAGE | SIF_POS, 0, (std::max)(0, m_height - 1),
+                        UINT((std::max)(0L, r.bottom)), m_scroll};
+        SetScrollInfo(m_hwnd, SB_VERT, &info, TRUE);
+    }
     for (auto h : m_headings)
         move(h.hwnd, nullptr, 8, h.y + static_cast<int>(h.rowsBefore) * m_extraRowHeight - m_scroll, (std::max)(1, w - 16), 24, SWP_NOZORDER | SWP_NOACTIVATE);
     for (size_t i = 0; i < m_rows.size(); ++i) {
         auto &row = m_rows[i];
         const int top = RowTop(i);
-        const bool visible = top + 52 + m_extraRowHeight >= m_scroll && top <= m_scroll + r.bottom + 52;
+        const bool visible = m_jumps || (top + 52 + m_extraRowHeight >= m_scroll && top <= m_scroll + r.bottom + 52);
         if (!visible) {
             if (row.label)
                 ReleaseRow(i);
             continue;
         }
-        if (!row.label)
+        if (!row.record)
             CreateRow(i);
         const int y = top - m_scroll;
         if (m_jumps) {
-            ShowWindow(row.label, SW_HIDE);
-            ShowWindow(row.display, SW_HIDE);
             move(row.record, nullptr, 16, y, (std::max)(1, w - 32), 34, SWP_NOZORDER | SWP_NOACTIVATE);
         } else {
             const bool compact = m_extraRowHeight != 0;
@@ -325,9 +325,11 @@ LRESULT InputPage::Handle(UINT m, WPARAM p, LPARAM l) {
     switch (m) {
     case WM_SETFONT: m_font = reinterpret_cast<HFONT>(p); return 0;
     case WM_SIZE:
-        Scroll(m_scroll);
+        if (m_jumps) Layout();
+        else Scroll(m_scroll);
         return 0;
     case WM_MOUSEWHEEL:
+        if (m_jumps) break;
         if (m_recording >= 0 && m_rows[m_recording].definition.kind == input::Kind::Wheel) {
             StopRecording(true);
             return 0;
@@ -335,6 +337,7 @@ LRESULT InputPage::Handle(UINT m, WPARAM p, LPARAM l) {
         Scroll(m_scroll - GET_WHEEL_DELTA_WPARAM(p) / WHEEL_DELTA * 100);
         return 0;
     case WM_VSCROLL: {
+        if (m_jumps) break;
         SCROLLINFO s{sizeof(s), SIF_ALL};
         GetScrollInfo(m_hwnd, SB_VERT, &s);
         int pos = m_scroll;

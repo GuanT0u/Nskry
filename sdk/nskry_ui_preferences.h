@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Additional permission: Nskry Independent Open-Source Plugin Exception 1.0.
+// Additional permission: Nscry Independent Open-Source Plugin Exception 1.0.
 #pragma once
 #include "nskry_plugin.h"
 

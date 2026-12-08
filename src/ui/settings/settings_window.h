@@ -50,6 +50,7 @@ public:
     ~SettingsWindow();
     void Show(HWND owner, std::optional<std::wstring_view> pluginSelection = std::nullopt);
     bool HandleInput(const MSG &message);
+    bool RequestClose();
 
 private:
     friend struct SettingsWindowTestAccess;
@@ -115,7 +116,13 @@ private:
     int m_scrollX{}, m_scrollY{}, m_contentWidth{}, m_contentHeight{};
     int m_wheelRemainder{};
     RECT m_generalCards[2]{};
-    std::vector<std::pair<HWND, RECT>> m_controlBounds;
+    enum class EffectRole { Label, Toggle, Choice, Slider, Value, Help };
+    struct EffectPlacement {
+        HWND control;
+        EffectRole role;
+        int y;
+    };
+    std::vector<EffectPlacement> m_effectPlacements;
     int m_page = 0;
     bool m_closed = false;
     bool m_updateBusy=false;

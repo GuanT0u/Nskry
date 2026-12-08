@@ -55,9 +55,20 @@ bool PluginRegistry::EnsureDirectories() const {
 
 bool PluginRegistry::Load() {
     if (!EnsureDirectories()) return false;
+    auto previous = std::move(m_plugins);
     m_plugins.clear();
     const bool loadedRegistry = LoadRegistryFile();
     const bool discovered = DiscoverPluginDirectories();
+    // Refresh persisted metadata without moving existing live records.
+    std::erase_if(previous, [&](const auto &entry) { return !m_plugins.contains(entry.first); });
+    for (auto &[id, record] : m_plugins) {
+        const auto old = previous.find(id);
+        if (old == previous.end()) continue;
+        record.loaded = old->second.loaded && old->second.installPath == record.installPath;
+        old->second = std::move(record);
+    }
+    previous.merge(m_plugins);
+    m_plugins.swap(previous);
     if (!loadedRegistry || discovered) Save();
     return true;
 }

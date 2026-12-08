@@ -23,7 +23,7 @@ bool IsSettings(DWORD owner, DWORD core) {
     if (!Process32FirstW(snapshot.get(), &entry)) return false;
     do {
         if (entry.th32ProcessID == owner)
-            return entry.th32ParentProcessID == core && !_wcsicmp(entry.szExeFile, L"Nskry.Settings.exe");
+            return entry.th32ParentProcessID == core && !_wcsicmp(entry.szExeFile, L"Nscry.Settings.exe");
     } while (Process32NextW(snapshot.get(), &entry));
     return false;
 }

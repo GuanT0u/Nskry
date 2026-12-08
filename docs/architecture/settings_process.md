@@ -1,6 +1,6 @@
 # 独立设置进程
 
-默认托盘入口继续打开原生设置。试验启动参数 `--settings-poc` 将该入口接到应用目录下 `settings-poc/Nskry.Settings.exe`。只有打开设置时才创建子进程、Job Object 和命名管道。启动失败或首屏就绪前退出时回退到原生设置。
+默认托盘入口继续打开原生设置。试验启动参数 `--settings-poc` 将该入口接到应用目录下 `settings-poc/Nscry.Settings.exe`。只有打开设置时才创建子进程、Job Object 和命名管道。启动失败或首屏就绪前退出时回退到原生设置。
 
 | 组件 | 职责 |
 |---|---|

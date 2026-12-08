@@ -42,6 +42,7 @@ class PluginPackageManager {
                                                                  std::stop_token stop = {});
     PluginPackageResult InstallPrepared(const std::shared_ptr<PreparedPluginPackage> &package, PluginSource source);
     PluginPackageResult InstallWithOcrProvider(const std::wstring &path, PluginSource source);
+    bool SetEnabled(const std::wstring &pluginId, bool enabled);
     PluginPackageResult Uninstall(const std::wstring &pluginId);
 
   private:
@@ -62,10 +63,10 @@ class PluginPackageManager {
     bool CheckOcrChange(const std::wstring &id, const PluginManifest *next, const std::vector<PendingOperation> &pending, PluginPackageResult &result) const;
     bool ReadPending(std::vector<PendingOperation> &operations) const;
     bool WritePending(const std::vector<PendingOperation> &operations) const;
-    bool ApplyUpdate(const PendingOperation &operation, std::wstring *error);
-    bool ApplyDelete(const PendingOperation &operation, std::wstring *error);
+    bool ApplyUpdate(const std::wstring &stage, const std::wstring &target, std::wstring *error);
+    bool ApplyDelete(const std::wstring &target, std::wstring *error);
     static std::wstring CreateStagingDirectory(const std::wstring &parent, const wchar_t *prefix);
-    std::wstring TargetPathForId(const std::wstring &pluginId) const;
+    std::wstring TargetPathForId(const std::wstring &pluginId, std::wstring *error) const;
 
     PluginRegistry &m_registry;
     std::wstring m_stagingRoot;

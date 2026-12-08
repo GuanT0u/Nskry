@@ -49,7 +49,9 @@ private:
 bool Parse(std::wstring_view text, Value& value, std::wstring* error = nullptr);
 
 /// Reads a UTF-8 (optionally BOM-prefixed) file and parses it as JSON.
-bool ParseUtf8File(const std::wstring& path, Value& value, std::wstring* error = nullptr);
+enum class FileReadError { None, Io, InvalidContent };
+bool ParseUtf8File(const std::wstring& path, Value& value, std::wstring* error = nullptr,
+                   FileReadError* failure = nullptr);
 
 /// Escapes a string for use between JSON quotation marks.
 std::wstring EscapeString(std::wstring_view value);

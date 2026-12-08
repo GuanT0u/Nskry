@@ -30,7 +30,7 @@
   </PropertyGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
   <PropertyGroup>
-    <TargetName>Nskry.Settings</TargetName>
+    <TargetName>Nscry.Settings</TargetName>
     <OutDir>$(MSBuildProjectDirectory)\..\..\build\ui-architecture\winui-poc\$(SettingsHeap)\settings-poc\</OutDir>
     <IntDir>$(MSBuildProjectDirectory)\..\..\build\ui-architecture\winui-poc\$(SettingsHeap)\obj\</IntDir>
   </PropertyGroup>

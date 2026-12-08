@@ -65,7 +65,7 @@ int main() {
     auto partial = SelectionRects(glyphs, {1});
     ok &= Check(partial.size() == 1 && partial[0].left == 10, "partial selection keeps character precision");
     ok &= Check(BuildTextLayout({}).text.empty(), "empty recognition stays empty");
-    auto vertical = Line(L"Nskry", 10, 10, 25, 110);
+    auto vertical = Line(L"Nscry", 10, 10, 25, 110);
     vertical.words = {{{10, 10, 25, 30}, L"N", 0, true},
                       {{10, 30, 25, 50}, L"s", 0, true},
                       {{10, 50, 25, 70}, L"k", 0, true},
@@ -73,7 +73,7 @@ int main() {
                       {{10, 90, 25, 110}, L"y", 0, true}};
     auto rotated = BuildTextLayout({vertical});
     ok &= Check(
-        rotated.lines.size() == 1 && rotated.text == L"Nskry" && rotated.lines[0].words.size() == 5,
+        rotated.lines.size() == 1 && rotated.text == L"Nscry" && rotated.lines[0].words.size() == 5,
         "rotated vertical glyphs retain engine text/order instead of being fragmented by horizontal rules");
     std::vector<RecognizedLine> crowded(2000, vertical);
     auto crowdedLayout = BuildTextLayout(crowded);

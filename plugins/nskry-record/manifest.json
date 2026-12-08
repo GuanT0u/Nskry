@@ -5,7 +5,7 @@
   "toolbar_label_zh_cn": "录屏",
   "toolbar_icon": [[[8,2],[11,2.8],[13.2,5],[14,8],[13.2,11],[11,13.2],[8,14],[5,13.2],[2.8,11],[2,8],[2.8,5],[5,2.8],[8,2]],[[6.4,8],[7,6.7],[8,6.4],[9,6.7],[9.6,8],[9,9.3],[8,9.6],[7,9.3],[6.4,8]]],
   "version": "0.5.0",
-  "author": "Nskry Team",
+  "author": "Nscry Team",
   "description": "MP4/H.264 or separate GIF recording; optional window follow, 30/60 fps video presets, post-record save/copy and trim. Optional MP4 audio from an application or output device.",
   "runtime": {"entry": "nskry-record.dll", "architecture": "x64", "api_version": 2, "load_policy": "on_demand"},
   "capabilities": ["toolbar_action"],

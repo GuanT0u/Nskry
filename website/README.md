@@ -1,4 +1,4 @@
-# Nskry 静态网站
+# Nscry 静态网站
 
 视觉改版交接见 [手绘风 × 白板风开发边界](../docs/Proposal/website_design_handoff.md)。接手前先核对未提交基线，并在隔离环境开发。
 
@@ -38,7 +38,7 @@ npm run preview
 
 `assets` 每项必须有 `name/url/bytes/sha256/includes/setup`；大小和 hash 来自实际文件。
 固定版本 HTTPS 资产先上传并校验，再更新网站数据。每个发布记录关联准确源码/构建材料，不能只指向主分支。
-外部资产 URL 的可达性、重定向、hash 及 Nskry 实际安装需发行时验证；离线构建不会联网代测。
+外部资产 URL 的可达性、重定向、hash 及 Nscry 实际安装需发行时验证；离线构建不会联网代测。
 
 ## 官方 catalog 门禁
 

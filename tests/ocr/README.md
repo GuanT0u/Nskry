@@ -1,6 +1,6 @@
 # OCR accuracy / resource probes
 
-These are opt-in development tools, not runtime dependencies of Nskry. They do
+These are opt-in development tools, not runtime dependencies of Nscry. They do
 not install anything into the user's plugin registry. Native-model tests exercise
 the production on-demand worker; Python probes remain optional comparison tools.
 Fixtures contain sanitized regression images. Outputs stay on the local machine.

@@ -78,16 +78,22 @@ static constexpr UINT WM_LONG_IMAGE_EDITOR_CLOSED = WM_APP + 43;
 static constexpr UINT WM_PIN_CLOSED = WM_APP + 44;
 static constexpr UINT WM_SETTINGS_REQUEST = WM_APP + 45;
 static constexpr UINT WM_SETTINGS_COMPANION_CLOSED = WM_APP + 46;
+static constexpr UINT WM_OPEN_SETTINGS_PREVIEW = WM_APP + 47;
+static constexpr wchar_t MainWindowClass[] = L"NskryMain";
+static std::function<void()> g_openSettingsPreview;
+static bool g_previewFromTray{};
+static bool g_previewAfterNativeClose{};
 
 // ============================================================================
 // Forward declarations
 // ============================================================================
 
 static LRESULT CALLBACK MainWndProc(HWND, UINT, WPARAM, LPARAM);
-static void ShowSelectionOverlay(nskry::SelectionAction direct=nskry::SelectionAction::Cancel,std::wstring pluginId={});
+static void ShowSelectionOverlay(nskry::SelectionAction direct=nskry::SelectionAction::Cancel,
+                                 std::wstring pluginId={}, std::wstring actionId={});
 static void ShowSettings();
 static void ShowNativeSettings(std::optional<std::wstring_view> pluginSelection = std::nullopt);
-static void OnSelectionComplete(nskry::SelectionAction action, nskry::SelectionResult result);
+static void OnSelectionComplete(nskry::SelectionAction action, nskry::SelectionResult result, HWND foreground);
 static void StartPiP(HWND targetHwnd, nskry::CropRegion crop, RECT screenRegion, nskry::AnnotationEngine engine = {});
 static void CleanupPip();
 static int32_t CopyBitmapToClipboard(HBITMAP hbmp);
@@ -106,6 +112,28 @@ static std::vector<nskry::ShortcutDefinition> AllShortcuts() {
     for(auto& row:plugins) rows.push_back(std::move(row));
     nskry::AddBuiltinCapturePlaceholders(rows);
     return rows;
+}
+
+static void DispatchHotkey(const std::wstring &id) {
+    if (id.empty() || nskry::CommandRegistry::Instance().Execute(id))
+        return;
+    const auto catalog = AllShortcuts();
+    const auto row = std::find_if(catalog.begin(), catalog.end(), [&](const auto &shortcut) {
+        return shortcut.id == id && !shortcut.pluginId.empty() && shortcut.kind == nskry::input::Kind::Global;
+    });
+    if (row == catalog.end())
+        return;
+    auto &plugins = nskry::PluginManager::Instance();
+    if (row->pluginCommand) {
+        std::wstring error;
+        const auto local = id.substr((L"plugin." + row->pluginId + L".").size());
+        if (!plugins.ExecuteCommand(row->pluginId, local, error))
+            ShowPluginNotification(error.c_str(), 3000);
+    } else if (plugins.IsCaptureActionAvailable(row->pluginId, row->captureAction)) {
+        ShowSelectionOverlay(nskry::SelectionAction::Plugin, row->pluginId, row->captureAction);
+    } else {
+        ShowPluginNotification(L"This capture plugin is not installed or enabled.", 3000);
+    }
 }
 
 struct StartupHintState {
@@ -159,7 +187,7 @@ static bool ShowStartupHint(const std::wstring& text) {
         ::RegisterClassExW(&wc);
     });
     StartupHintState state{ text };
-    HWND dialog = ::CreateWindowExW(WS_EX_DLGMODALFRAME, L"NskryStartupHint", L"Nskry is ready",
+    HWND dialog = ::CreateWindowExW(WS_EX_DLGMODALFRAME, L"NskryStartupHint", L"Nscry is ready",
         WS_CAPTION | WS_SYSMENU | WS_POPUP | WS_VISIBLE, CW_USEDEFAULT, CW_USEDEFAULT, 430, 225,
         nullptr, nullptr, ::GetModuleHandleW(nullptr), &state);
     if (!dialog) return false;
@@ -184,14 +212,26 @@ int WINAPI wWinMain(
     int packageCliExitCode = 0;
     if (RunPluginPackageCli(packageCliExitCode)) return packageCliExitCode;
 
+    const std::wstring_view launchOptions = pCmdLine ? pCmdLine : L"";
+    const bool openPreview = launchOptions == L"--settings-poc --open-settings";
+    const bool previewFromTray = launchOptions == L"--settings-poc";
+
     // Gate before COM, GPU, plugin state, tray and global shortcut registration.
     std::optional<nskry::SingleInstanceGuard> instance(std::in_place);
-    if (instance->Status() == nskry::SingleInstanceGuard::Result::AlreadyRunning)
-        return 0;
+    if (instance->Status() == nskry::SingleInstanceGuard::Result::AlreadyRunning) {
+        if (!openPreview) return 0;
+        // The primary can hold the mutex before its message window exists.
+        for (int attempt = 0; attempt < 40; ++attempt) {
+            if (const HWND main = ::FindWindowExW(HWND_MESSAGE, nullptr, MainWindowClass, nullptr))
+                return ::PostMessageW(main, WM_OPEN_SETTINGS_PREVIEW, 0, 0) ? 0 : 1;
+            ::Sleep(50);
+        }
+        return 1;
+    }
     if (instance->Status() == nskry::SingleInstanceGuard::Result::Failed) {
-        const auto message = L"Unable to check whether Nskry is already running. Windows error: " +
+        const auto message = L"Unable to check whether Nscry is already running. Windows error: " +
                              std::to_wstring(instance->Error());
-        ::MessageBoxW(nullptr, message.c_str(), L"Nskry", MB_ICONERROR);
+        ::MessageBoxW(nullptr, message.c_str(), L"Nscry", MB_ICONERROR);
         return 1;
     }
 
@@ -208,11 +248,11 @@ int WINAPI wWinMain(
         wc.cbSize       = sizeof(wc);
         wc.lpfnWndProc  = MainWndProc;
         wc.hInstance     = hInstance;
-        wc.lpszClassName = L"NskryMain";
+        wc.lpszClassName = MainWindowClass;
         ::RegisterClassExW(&wc);
     }
     g_mainHwnd = ::CreateWindowExW(
-        0, L"NskryMain", L"Nskry", 0,
+        0, MainWindowClass, L"Nscry", 0,
         0, 0, 0, 0,
         HWND_MESSAGE, nullptr, hInstance, nullptr);
 
@@ -254,32 +294,18 @@ int WINAPI wWinMain(
     nskry::PluginUpdateManager pluginUpdateManager(pluginRegistry, packageManager);
     nskry::UpdateTask updateTask;
     std::wstring packageError;
-    if (!pluginRegistry.Initialize() || !packageManager.Initialize() ||
-        !pluginRegistry.Load()) {
+    if (!pluginRegistry.Initialize() || !packageManager.Initialize()) {
         std::wstring registryError = L"Plugin registry could not be initialized. Plugins will be unavailable this session.";
         if (!packageError.empty()) registryError += L"\n\n" + packageError;
-        ::MessageBoxW(nullptr, registryError.c_str(), L"Nskry", MB_ICONWARNING);
+        ::MessageBoxW(nullptr, registryError.c_str(), L"Nscry", MB_ICONWARNING);
     } else {
         if (!packageManager.ApplyPendingOperations(&packageError))
             ::MessageBoxW(nullptr, packageError.empty() ? L"A pending plugin change could not be applied." : packageError.c_str(),
-                          L"Nskry", MB_ICONWARNING);
-        pluginRegistry.Load();
+                          L"Nscry", MB_ICONWARNING);
         nskry::PluginManager::Instance().SetUiPreferencesProvider(nskry::DesktopUiPreferences);
         nskry::PluginManager::Instance().Initialize(pluginRegistry, hostCtx);
     }
 
-    for(const auto& row:AllShortcuts())if(!row.pluginId.empty() && row.kind==nskry::input::Kind::Global)
-        commands.Register(row.id,[id=row.pluginId,command=row.pluginCommand,full=row.id]{
-            if(command) {
-                std::wstring error;
-                const auto local=full.substr((L"plugin."+id+L".").size());
-                if(!nskry::PluginManager::Instance().ExecuteCommand(id,local,error)) ShowPluginNotification(error.c_str(),3000);
-                return;
-            }
-            bool enabled=false;for(const auto& action:nskry::PluginManager::Instance().GetEnabledToolbarActions())if(action.id==id)enabled=true;
-            if(enabled)ShowSelectionOverlay(nskry::SelectionAction::Plugin,id);
-            else ShowPluginNotification(L"This capture plugin is not installed or enabled.",3000);
-        });
     for(const auto& [id,shortcut]:nskry::GlobalShortcutBindings(AllShortcuts(), settings.GetUserSettings()))if(!shortcut.empty() && !hotkeys.Register(id,shortcut))
         ShowPluginNotification((L"Shortcut unavailable: "+shortcut+L". Use Settings or the tray menu.").c_str(),4000);
     nskry::SettingsService configuration(settings, hotkeys, AllShortcuts, SetRunAtStartup,
@@ -333,7 +359,7 @@ int WINAPI wWinMain(
             item.source = record->source;
             item.loadPolicy = record->manifest.loadPolicy == nskry::PluginLoadPolicy::Startup ? L"startup" : L"on_demand";
             item.minVersion = record->manifest.nskryMinVersion; item.maxVersion = record->manifest.nskryMaxVersion;
-            if (!record->manifest.IsCompatibleWithHost()) item.status = nskry::UiText(L"Incompatible with this Nskry version", L"与当前 Nskry 版本不兼容");
+            if (!record->manifest.IsCompatibleWithHost()) item.status = nskry::UiText(L"Incompatible with this Nscry version", L"与当前 Nscry 版本不兼容");
             else item.status = record->enabled ? (record->loaded ? nskry::UiText(L"Enabled · Loaded", L"已启用 · 已加载") : nskry::UiText(L"Enabled · Not loaded", L"已启用 · 按需加载")) :
                 (record->loaded ? nskry::UiText(L"Disabled · Loaded (restart to stop)", L"已禁用 · 重启后停止") : nskry::UiText(L"Disabled · Not loaded", L"已禁用 · 未加载"));
             const auto queued = std::find_if(pending.begin(), pending.end(), [&](const auto &entry) {
@@ -349,7 +375,7 @@ int WINAPI wWinMain(
         }
         return items;
     };
-    settingsServices.setPluginEnabled = [&pluginRegistry](const std::wstring& id, bool enabled) { return pluginRegistry.SetEnabled(id, enabled); };
+    settingsServices.setPluginEnabled = [&packageManager](const std::wstring& id, bool enabled) { return packageManager.SetEnabled(id, enabled); };
     settingsServices.showPluginSettings = [](const std::wstring &id, HWND owner) {
         return nskry::PluginManager::Instance().ShowPluginSettings(id, owner);
     };
@@ -364,7 +390,7 @@ int WINAPI wWinMain(
         if (result.needsOcrProvider && MessageBoxW(g_mainHwnd, nskry::UiText(
             L"Install the companion nskry-ocr-provider.nskryplugin from the same folder? It runs native code and receives screenshots for recognition.",
             L"同时安装同目录的 nskry-ocr-provider.nskryplugin 吗？它会运行本地代码，并接收需要识别的截图。"),
-            L"Nskry", MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) == IDYES)
+            L"Nscry", MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) == IDYES)
             return packageManager.InstallWithOcrProvider(path, nskry::PluginSource::ThirdParty);
         return result;
     };
@@ -386,15 +412,14 @@ int WINAPI wWinMain(
     settingsServices.getOfficialPluginsPageUrl = [&settings]() { return settings.GetOfficialPluginsPageUrl(); };
     g_settingsServices = &settingsServices;
     std::optional<nskry::SettingsEndpoint> settingsEndpoint;
-    const std::wstring_view launchOptions = pCmdLine ? pCmdLine : L"";
-    const bool openPreview = launchOptions == L"--settings-poc --open-settings";
-    if (launchOptions == L"--settings-poc" || openPreview) {
+    const auto initializePreview = [&] {
+        if (g_settingsCompanion) return;
         std::wstring modulePath(32768, L'\0');
         const auto length = ::GetModuleFileNameW(nullptr, modulePath.data(), static_cast<DWORD>(modulePath.size()));
         if (length && length < modulePath.size()) {
             modulePath.resize(length);
             g_settingsCompanionPath = (std::filesystem::path(modulePath).parent_path() /
-                                       L"settings-poc" / L"Nskry.Settings.exe").wstring();
+                                       L"settings-poc" / L"Nscry.Settings.exe").wstring();
             settingsEndpoint.emplace(configuration, AllShortcuts, [&settingsServices] {
                 using nskry::json::Value;
                 Value::Array plugins;
@@ -411,7 +436,21 @@ int WINAPI wWinMain(
             g_settingsCompanion = std::make_unique<nskry::SettingsCompanion>(g_mainHwnd,
                 WM_SETTINGS_REQUEST, WM_SETTINGS_COMPANION_CLOSED);
         }
-    }
+    };
+    g_openSettingsPreview = [&] {
+        if (g_settingsWindow) {
+            if (!g_previewAfterNativeClose) {
+                g_previewAfterNativeClose = true;
+                if (!g_settingsWindow->RequestClose()) g_previewAfterNativeClose = false;
+            }
+            return;
+        }
+        initializePreview();
+        if (g_settingsCompanion && g_settingsCompanion->Open(g_settingsCompanionPath)) return;
+        ShowNativeSettings();
+    };
+    g_previewFromTray = previewFromTray;
+    if (g_previewFromTray) initializePreview();
 
     // System Tray Icon
     NOTIFYICONDATAW nid{};
@@ -422,7 +461,7 @@ int WINAPI wWinMain(
     nid.uCallbackMessage = WM_USER_TRAY;
     nid.hIcon            = ::LoadIconW(::GetModuleHandleW(nullptr), MAKEINTRESOURCEW(IDI_NSKRY));
     const std::wstring captureShortcut = settings.GetHotkey(L"core.capture");
-    wcscpy_s(nid.szTip, (L"Nskry (" + captureShortcut + L")").c_str());
+    wcscpy_s(nid.szTip, (L"Nscry (" + captureShortcut + L")").c_str());
     if (::Shell_NotifyIconW(NIM_ADD, &nid)) {
         nid.uVersion = NOTIFYICON_VERSION_4;
         ::Shell_NotifyIconW(NIM_SETVERSION, &nid);
@@ -431,7 +470,7 @@ int WINAPI wWinMain(
     // Notify user
     auto startupSettings = settings.GetUserSettings();
     if (startupSettings.showStartupHint) {
-        const std::wstring startupMessage = std::wstring(nskry::UiText(L"Nskry is running in the background.\n\n", L"Nskry 正在后台运行。\n\n")) +
+        const std::wstring startupMessage = std::wstring(nskry::UiText(L"Nscry is running in the background.\n\n", L"Nscry 正在后台运行。\n\n")) +
             L"  " + settings.GetHotkey(L"core.capture") + nskry::UiText(L" — capture a window\n", L" — 框选截图\n") +
             L"  " + settings.GetHotkey(L"core.exit") + nskry::UiText(L" — quit", L" — 退出");
         if (ShowStartupHint(startupMessage)) {
@@ -441,7 +480,7 @@ int WINAPI wWinMain(
         }
     }
 
-    if (openPreview) ShowSettings();
+    if (openPreview) g_openSettingsPreview();
 
     // Message loop
     MSG msg{};
@@ -454,6 +493,7 @@ int WINAPI wWinMain(
     }
 
     // Cleanup
+    g_openSettingsPreview = {};
     g_settingsCompanion.reset();
     if (g_settingsEndpoint) g_settingsEndpoint->Disconnect();
     g_settingsEndpoint = nullptr;
@@ -474,9 +514,9 @@ int WINAPI wWinMain(
     if (replacement.Pending()) {
         instance.reset();
         if (const DWORD error = replacement.Start(); error != ERROR_SUCCESS) {
-            const auto message = nskry::UiText(L"Could not restart Nskry. Windows error: ", L"无法重启 Nskry。Windows 错误代码：") +
+            const auto message = nskry::UiText(L"Could not restart Nscry. Windows error: ", L"无法重启 Nscry。Windows 错误代码：") +
                 std::to_wstring(error);
-            ::MessageBoxW(nullptr, message.c_str(), L"Nskry", MB_OK | MB_ICONERROR);
+            ::MessageBoxW(nullptr, message.c_str(), L"Nscry", MB_OK | MB_ICONERROR);
             return 1;
         }
     }
@@ -511,14 +551,14 @@ static bool RunPluginPackageCli(int& exitCode) {
     nskry::PluginRegistry registry;
     nskry::PluginPackageManager packageManager(registry);
     nskry::PluginPackageResult result;
-    if (!registry.Initialize() || !packageManager.Initialize() || !registry.Load()) {
+    if (!registry.Initialize() || !packageManager.Initialize()) {
         result.message = L"Plugin package service could not be initialized.";
     } else {
         result = withOcr ? packageManager.InstallWithOcrProvider(packagePath, source) : packageManager.InstallPackage(packagePath, source);
     }
     exitCode = result.success ? 0 : 1;
     if (!silent) {
-        ::MessageBoxW(nullptr, result.message.c_str(), L"Nskry Plugin Installer",
+        ::MessageBoxW(nullptr, result.message.c_str(), L"Nscry Plugin Installer",
             result.success ? MB_ICONINFORMATION : MB_ICONERROR);
     }
     return true;
@@ -552,8 +592,7 @@ static bool SetRunAtStartup(bool enabled) {
 static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
     case WM_HOTKEY:
-        nskry::CommandRegistry::Instance().Execute(
-            nskry::HotkeyManager::Instance().CommandForHotkeyId(static_cast<int>(wp)));
+        DispatchHotkey(nskry::HotkeyManager::Instance().CommandForHotkeyId(static_cast<int>(wp)));
         return 0;
     case WM_CLEANUP:
         if (wp && wp != g_monitorGeneration) return 0;
@@ -561,6 +600,11 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     case WM_SETTINGS_CLOSED:
         g_settingsWindow.reset();
+        if (std::exchange(g_previewAfterNativeClose, false) && g_openSettingsPreview)
+            g_openSettingsPreview();
+        return 0;
+    case WM_OPEN_SETTINGS_PREVIEW:
+        if (g_openSettingsPreview) g_openSettingsPreview();
         return 0;
     case WM_SETTINGS_REQUEST:
         if (g_settingsCompanion && g_settingsEndpoint) {
@@ -607,15 +651,17 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             const auto label = [](std::wstring text, const wchar_t* command) {
                 const auto &shortcut = nskry::SettingsManager::Instance().GetHotkey(command);
                 if (!shortcut.empty())
-                    text += L" (" + shortcut + L")";
+                    text += L"\t" + shortcut;
                 return text;
             };
             const auto captureLabel = label(nskry::UiText(L"Capture", L"截图"), L"core.capture");
             const auto exitLabel = label(nskry::UiText(L"Quit", L"退出"), L"core.exit");
             ::InsertMenuW(hMenu, 0, MF_BYPOSITION | MF_STRING, 1001, captureLabel.c_str());
-            ::InsertMenuW(hMenu, 1, MF_BYPOSITION | MF_STRING, 1003, nskry::UiText(L"Settings…", L"设置…"));
+            const auto settingsLabel = label(nskry::UiText(L"Settings…", L"设置…"), L"core.settings");
+            ::InsertMenuW(hMenu, 1, MF_BYPOSITION | MF_STRING, 1003, settingsLabel.c_str());
             ::InsertMenuW(hMenu, 2, MF_BYPOSITION | MF_SEPARATOR, 0, nullptr);
             ::InsertMenuW(hMenu, 3, MF_BYPOSITION | MF_STRING, 1002, exitLabel.c_str());
+            ::SetMenuDefaultItem(hMenu, 1001, FALSE);
             ::SetForegroundWindow(hwnd);
             int cmd = ::TrackPopupMenu(hMenu, TPM_RETURNCMD | TPM_NONOTIFY, pt.x, pt.y, 0, hwnd, nullptr);
             ::DestroyMenu(hMenu);
@@ -633,8 +679,9 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 }
 
 static void ShowSettings() {
-    if (g_settingsWindow) return;
-    if (g_settingsCompanion && g_settingsCompanion->Open(g_settingsCompanionPath)) return;
+    if (g_settingsCompanion && (g_settingsCompanion->ChildProcessId() ||
+        g_previewFromTray) &&
+        g_settingsCompanion->Open(g_settingsCompanionPath)) return;
     ShowNativeSettings();
 }
 
@@ -688,7 +735,30 @@ static void OpenBitmapEditor(HBITMAP hbmp, int width, int height) {
 // Selection overlay
 // ============================================================================
 
-static void ShowSelectionOverlay(nskry::SelectionAction direct,std::wstring pluginId) {
+static NskryHostContext SelectionPluginContext(const nskry::SelectionResult &result, HWND foreground) {
+    NskryHostContext context{};
+    context.structSize = sizeof(context);
+    context.apiVersion = NSKRY_PLUGIN_API_VERSION;
+    context.mainHwnd = g_mainHwnd;
+    context.d3dDevice = g_device ? g_device->Device() : nullptr;
+    context.d3dContext = g_device ? g_device->Context() : nullptr;
+    context.capturedBitmap = result.bitmap.get();
+    context.capturedRegion = result.screenRegion;
+    context.sourceHwnd = result.targetHwnd;
+    context.showNotification = ShowPluginNotification;
+    context.copyBitmapToClipboard = CopyBitmapToClipboard;
+    context.openBitmapEditor = OpenBitmapEditor;
+    context.screenSelection = 1;
+    context.selectionReturnHwnd = foreground;
+    return context;
+}
+
+static uint64_t g_selectionPreviewToken{};
+static int32_t IsSelectionPreviewCurrent(uint64_t token) {
+    return g_selectionWindow && token == g_selectionPreviewToken && g_selectionWindow->PreviewPending();
+}
+
+static void ShowSelectionOverlay(nskry::SelectionAction direct,std::wstring pluginId,std::wstring actionId) {
     if (g_captureWorkflowActive) {
         ShowPluginNotification(L"A capture or plugin workflow is already active.", 2500);
         return;
@@ -696,12 +766,27 @@ static void ShowSelectionOverlay(nskry::SelectionAction direct,std::wstring plug
     g_captureWorkflowActive = true;
     g_selectionWindow.reset();
 
+    const auto foreground = ::GetForegroundWindow();
     g_selectionWindow = std::make_unique<nskry::SelectionWindow>(
-        [](nskry::SelectionAction action, nskry::SelectionResult result) {
+        [foreground](nskry::SelectionAction action, nskry::SelectionResult result) {
             g_selectionWindow.reset();
-            OnSelectionComplete(action, std::move(result));
+            OnSelectionComplete(action, std::move(result), foreground);
             g_captureWorkflowActive = false;
-        }, nskry::PluginManager::Instance().GetEnabledToolbarActions(nskry::DesktopUiPreferences().language),direct,std::move(pluginId));
+        }, nskry::PluginManager::Instance().GetEnabledToolbarActions(nskry::DesktopUiPreferences().language),
+        direct,std::move(pluginId),std::move(actionId));
+    g_selectionWindow->SetPreviewCallback([foreground](const nskry::SelectionResult &result) {
+        auto context = SelectionPluginContext(result, foreground);
+        context.selectionPreviewToken = ++g_selectionPreviewToken;
+        context.selectionPreviewOwner = g_selectionWindow->Hwnd();
+        context.isSelectionPreviewCurrent = IsSelectionPreviewCurrent;
+        context.completeSelectionPreview = [](uint64_t token, HBITMAP bitmap) -> int32_t {
+            return IsSelectionPreviewCurrent(token) && g_selectionWindow->CompletePreview(bitmap);
+        };
+        context.completeAdjacentSelectionPreview = [](uint64_t token, HBITMAP bitmap) -> int32_t {
+            return IsSelectionPreviewCurrent(token) && g_selectionWindow->CompletePreview(bitmap, true);
+        };
+        return nskry::PluginManager::Instance().PreviewSelection(result.pluginId, context);
+    });
     g_selectionWindow->Show();
 }
 
@@ -709,7 +794,7 @@ static void ShowSelectionOverlay(nskry::SelectionAction direct,std::wstring plug
 // Handle the user's chosen action
 // ============================================================================
 
-static void OnSelectionComplete(nskry::SelectionAction action, nskry::SelectionResult result) {
+static void OnSelectionComplete(nskry::SelectionAction action, nskry::SelectionResult result, HWND foreground) {
     switch (action) {
     case nskry::SelectionAction::Copy:
         if (result.bitmap) {
@@ -749,18 +834,7 @@ static void OnSelectionComplete(nskry::SelectionAction action, nskry::SelectionR
 
     case nskry::SelectionAction::Plugin:
         if (result.bitmap && !result.pluginId.empty()) {
-            NskryHostContext context{};
-            context.structSize = sizeof(context);
-            context.apiVersion = NSKRY_PLUGIN_API_VERSION;
-            context.mainHwnd = g_mainHwnd;
-            context.d3dDevice = g_device ? g_device->Device() : nullptr;
-            context.d3dContext = g_device ? g_device->Context() : nullptr;
-            context.capturedBitmap = result.bitmap.get();
-            context.capturedRegion = result.screenRegion;
-            context.sourceHwnd = result.targetHwnd;
-            context.showNotification = ShowPluginNotification;
-            context.copyBitmapToClipboard = CopyBitmapToClipboard;
-            context.openBitmapEditor = OpenBitmapEditor;
+            auto context = SelectionPluginContext(result, foreground);
             if (!nskry::PluginManager::Instance().ExecutePlugin(result.pluginId, context, result.pluginActionId))
                 ShowPluginNotification(L"The plugin could not be loaded or did not complete successfully.", 3500);
         }
@@ -883,10 +957,10 @@ static void StartPiP(HWND targetHwnd, nskry::CropRegion crop, RECT screenRegion,
         CleanupPip();
         std::wstring msg = L"Capture failed:\n";
         msg += e.message().c_str();
-        ::MessageBoxW(nullptr, msg.c_str(), L"Nskry", MB_ICONERROR);
+        ::MessageBoxW(nullptr, msg.c_str(), L"Nscry", MB_ICONERROR);
     } catch (const std::exception& e) {
         CleanupPip();
-        ::MessageBoxA(nullptr, e.what(), "Nskry", MB_ICONERROR);
+        ::MessageBoxA(nullptr, e.what(), "Nscry", MB_ICONERROR);
     }
 }
 
@@ -956,7 +1030,7 @@ static void ShowPluginNotification(const wchar_t* message, int durationMs) {
     notification.dwInfoFlags = NIIF_INFO;
     notification.uTimeout = static_cast<UINT>((std::clamp)(durationMs, 1000, 30000));
     ::wcsncpy_s(notification.szInfo, message, _TRUNCATE);
-    ::wcsncpy_s(notification.szInfoTitle, L"Nskry", _TRUNCATE);
+    ::wcsncpy_s(notification.szInfoTitle, L"Nscry", _TRUNCATE);
     ::Shell_NotifyIconW(NIM_MODIFY, &notification);
 }
 
@@ -1001,7 +1075,7 @@ static bool SaveBitmapToFile(HBITMAP hbmp, int /*w*/, int /*h*/, HWND owner) {
     ofn.nMaxFile     = MAX_PATH;
     ofn.Flags        = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST;
     ofn.lpstrDefExt  = L"png";
-    ofn.lpstrTitle   = L"Nskry \u2014 Save Screenshot";
+    ofn.lpstrTitle   = L"Nscry \u2014 Save Screenshot";
 
     if (!::GetSaveFileNameW(&ofn))
         return false;   // User cancelled
@@ -1009,14 +1083,14 @@ static bool SaveBitmapToFile(HBITMAP hbmp, int /*w*/, int /*h*/, HWND owner) {
     // Save using GDI+
     CLSID clsid;
     if (GetPngEncoderClsid(&clsid) < 0) {
-        ::MessageBoxW(nullptr, L"PNG encoder not found.", L"Nskry", MB_ICONERROR);
+        ::MessageBoxW(nullptr, L"PNG encoder not found.", L"Nscry", MB_ICONERROR);
         return false;
     }
 
     Gdiplus::Bitmap bmp(hbmp, nullptr);
     Gdiplus::Status st = bmp.Save(szFile, &clsid);
     if (st != Gdiplus::Ok) {
-        ::MessageBoxW(nullptr, L"Failed to save PNG file.", L"Nskry", MB_ICONERROR);
+        ::MessageBoxW(nullptr, L"Failed to save PNG file.", L"Nscry", MB_ICONERROR);
         return false;
     }
     return true;

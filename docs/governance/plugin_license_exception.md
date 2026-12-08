@@ -16,7 +16,7 @@ LICENSE 与 SDK 同时说明基础 GPL 和附加许可，发行物附 LICENSE/CO
 
 ## 适用范围
 
-- 明确附带例外的 Nskry 自有 Core（src/）、公开 sdk/nskry_plugin.h 和 Core 构建脚本。
+- 明确附带例外的 Nscry 自有 Core（src/）、公开 sdk/nskry_plugin.h 和 Core 构建脚本。
 - 仅经公开、已文档化插件接口结合的独立开源插件，可以选自己的开源许可证，无须仅因结合改用 GPL。
 - “开源”依照 OSI Open Source Definition 1.9；不是只有源码可见，也不限定只能采用 GPL。
 - 公开 SDK 的声明、常量、宏、内联和示例可必要复制/适配；源码分发保留适用声明。

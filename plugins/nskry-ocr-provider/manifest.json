@@ -3,7 +3,7 @@
   "id": "nskry-ocr-provider",
   "name": "Local OCR provider",
   "version": "1.0.0",
-  "author": "Nskry Team",
+  "author": "Nscry Team",
   "description": "Local recognition with word geometry",
   "runtime": {
     "entry": "nskry-ocr-provider.dll",

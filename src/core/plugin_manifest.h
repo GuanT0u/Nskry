@@ -37,6 +37,7 @@ struct PluginManifest {
     struct CaptureAction {
         std::wstring id, label, labelZhCn;
         PluginToolbarIcon icon;
+        bool showInToolbar = true;
     };
     std::vector<CaptureAction> captureActions;
     std::vector<ShortcutDefinition> shortcuts;

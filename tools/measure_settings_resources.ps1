@@ -16,6 +16,8 @@ param(
     [switch]$LongSessionRegionInventory,
     [ValidateRange(0, 7200)][int]$LongSessionSeconds = 0,
     [ValidateSet('Mixed', 'Idle', 'Navigation', 'Save')][string]$LongSessionWorkload = 'Mixed',
+    [ValidateRange(0, 100)][int]$HotkeySaveSmokeRounds = 0,
+    [switch]$MeasureInteractiveReady,
     [ValidateSet('Focused', 'Unfocused', 'Minimized')][string]$IdleComparisonState,
     [switch]$IdleAfterClose,
     [switch]$IdleSettingsFirst,
@@ -28,7 +30,7 @@ param(
 $ErrorActionPreference = 'Stop'
 if (!( [Environment]::Is64BitProcess ) -or $PSVersionTable.PSVersion.Major -lt 7) { throw 'Use 64-bit PowerShell 7.' }
 $exe = (Resolve-Path -LiteralPath $Executable).Path
-$companion = Join-Path (Split-Path $exe -Parent) 'settings-poc/Nskry.Settings.exe'
+$companion = Join-Path (Split-Path $exe -Parent) 'settings-poc/Nscry.Settings.exe'
 $inventory = if ($HandleInventoryExecutable) { (Resolve-Path -LiteralPath $HandleInventoryExecutable).Path }
 if ($NavigationHandleInventory -and (!$inventory -or !$FourPageLoops)) {
     throw 'Navigation snapshots require an inventory executable and at least one four-page loop.'
@@ -38,6 +40,9 @@ if ($LongSessionRegionInventory -and (!$inventory -or $LongSessionSeconds -lt 72
 }
 if ($LongSessionSeconds -and ($BatchOrder -ne 'WinUI' -or $FourPageLoops -or $FirstBatch -ne 1)) {
     throw 'Long sessions require -BatchOrder WinUI -FourPageLoops 0.'
+}
+if ($HotkeySaveSmokeRounds -and ($BatchOrder -ne 'WinUI' -or $LongSessionSeconds -or $FourPageLoops)) {
+    throw 'Hotkey save smoke testing requires -BatchOrder WinUI -FourPageLoops 0 without a long session.'
 }
 if ($GpuCounters -and !$LongSessionSeconds) { throw 'GPU counter sampling requires a long session.' }
 if ($IdleAfterClose -and !$IdleComparisonState) { throw '-IdleAfterClose requires -IdleComparisonState.' }
@@ -49,8 +54,8 @@ if ($IdleComparisonState -and ($LongSessionWorkload -ne 'Idle' -or !$LongSession
 $output = [IO.Path]::GetFullPath($OutputDirectory)
 if (Test-Path -LiteralPath $output) { throw "Use a new output directory: $output" }
 $sessionId = [Diagnostics.Process]::GetCurrentProcess().SessionId
-if (Get-Process -Name Nskry,Nskry.Settings -ErrorAction SilentlyContinue | Where-Object SessionId -eq $sessionId) {
-    throw 'An Nskry instance is already running in this session. Exit it before measuring.'
+if (Get-Process -Name Nscry,Nscry.Settings -ErrorAction SilentlyContinue | Where-Object SessionId -eq $sessionId) {
+    throw 'An Nscry instance is already running in this session. Exit it before measuring.'
 }
 Add-Type -Path (Join-Path $PSScriptRoot 'settings_resource_probe.cs')
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, WindowsBase
@@ -72,6 +77,8 @@ $os = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
     BuildCommit = $BuildCommit
     Core = Get-FileHash -LiteralPath $exe
     Settings = if (Test-Path -LiteralPath $companion -PathType Leaf) { Get-FileHash -LiteralPath $companion }
+    MeasurementScript = Get-FileHash -LiteralPath $PSCommandPath
+    Probe = Get-FileHash -LiteralPath (Join-Path $PSScriptRoot 'settings_resource_probe.cs')
     Build = "$($os.CurrentBuildNumber).$($os.UBR)"
     Session = $sessionId
     RoundsPerBatch = $RoundsPerBatch
@@ -79,6 +86,8 @@ $os = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
     FourPageLoops = $FourPageLoops
     LongSessionSeconds = $LongSessionSeconds
     LongSessionWorkload = $LongSessionWorkload
+    HotkeySaveSmokeRounds = $HotkeySaveSmokeRounds
+    MeasureInteractiveReady = [bool]$MeasureInteractiveReady
     IdleComparisonState = $IdleComparisonState
     IdleAfterClose = [bool]$IdleAfterClose
     IdleSettingsFirst = [bool]$IdleSettingsFirst
@@ -180,10 +189,37 @@ function Find-SettingsTarget($Core, [string]$Mode) {
     }
     if ($native -ne [IntPtr]::Zero) { throw 'WinUI fell back to Win32.' }
     foreach ($entry in [SettingsResourceProbe]::Descendants($Core.Id, [SettingsResourceProbe]::Snapshot())) {
-        if ($entry.Name -ne 'Nskry.Settings.exe') { continue }
-        $window = [SettingsResourceProbe]::FindWindow($entry.Pid, $false, $null, 'Nskry Settings (Preview)')
+        if ($entry.Name -ne 'Nscry.Settings.exe') { continue }
+        $window = [SettingsResourceProbe]::FindWindow($entry.Pid, $false, $null, 'Nscry Settings (Preview)')
         if ($window -ne [IntPtr]::Zero) { return [pscustomobject]@{ Window = $window; SettingsPid = $entry.Pid } }
     }
+}
+
+function Set-OpenTimes($Target, $Clock, $RequestUtc) {
+    $Target | Add-Member -NotePropertyName ReadyMs -NotePropertyValue $Clock.Elapsed.TotalMilliseconds
+    $Target | Add-Member -NotePropertyName OpenRequestUtc -NotePropertyValue $RequestUtc
+    $interactive = if ($MeasureInteractiveReady) {
+        $root = if ($Target.SettingsPid) { [Windows.Automation.AutomationElement]::FromHandle($Target.Window) }
+        [void](Wait-For {
+            if (!$Target.SettingsPid) {
+                $viewport = [SettingsResourceProbe]::GetDlgItem($Target.Window, 131)
+                $page = [SettingsResourceProbe]::GetDlgItem($viewport, 132)
+                $control = [SettingsResourceProbe]::GetDlgItem($page, 102)
+                return [SettingsResourceProbe]::IsUncheckedButtonReady($control)
+            }
+            $toggle = By-Id $root 'notifications'
+            if (!$toggle) { return }
+            try {
+                $current = $toggle.Current
+                $current.IsEnabled -and !$current.IsOffscreen -and
+                    $toggle.GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern).Current.ToggleState -eq
+                    [Windows.Automation.ToggleState]::Off
+            } catch [Windows.Automation.ElementNotAvailableException], [Runtime.InteropServices.COMException] {}
+        } 'visible and enabled General notifications control showing the saved Off value')
+        [Math]::Round($Clock.Elapsed.TotalMilliseconds, 3)
+    }
+    $Target | Add-Member -NotePropertyName InteractiveMs -NotePropertyValue $interactive
+    $Target
 }
 
 function Open-Settings($Core, [IntPtr]$MainWindow, $Context) {
@@ -195,9 +231,7 @@ function Open-Settings($Core, [IntPtr]$MainWindow, $Context) {
             throw 'Could not ask the fixture to dispatch core.settings.'
         }
         $target = Wait-For { Find-SettingsTarget $Core $Context.Mode } 'fixture settings window'
-        $target | Add-Member -NotePropertyName ReadyMs -NotePropertyValue $clock.Elapsed.TotalMilliseconds
-        $target | Add-Member -NotePropertyName OpenRequestUtc -NotePropertyValue $requestUtc
-        return $target
+        return Set-OpenTimes $target $clock $requestUtc
     }
     $problem = ''
     foreach ($attempt in 1..6) {
@@ -223,9 +257,7 @@ function Open-Settings($Core, [IntPtr]$MainWindow, $Context) {
             Attempt = $attempt; Opened = [bool]$target; Problem = $problem
         }) 'open_attempts.csv'
         if ($target) {
-            $target | Add-Member -NotePropertyName ReadyMs -NotePropertyValue $clock.Elapsed.TotalMilliseconds
-            $target | Add-Member -NotePropertyName OpenRequestUtc -NotePropertyValue $requestUtc
-            return $target
+            return Set-OpenTimes $target $clock $requestUtc
         }
         [void][SettingsResourceProbe]::PostMessage($MainWindow, 0x1f, [IntPtr]::Zero, [IntPtr]::Zero)
         Start-Sleep -Milliseconds 200
@@ -312,7 +344,7 @@ function Format-Samples($Samples, $Context, [string]$Stage, $TargetMs, $ActualMs
     $noSettings = $true
     $noOther = $true
     foreach ($sample in $Samples) {
-        $role = if ($sample.Pid -eq $Context.Core) { 'Core' } elseif ($sample.Name -eq 'Nskry.Settings.exe') {
+        $role = if ($sample.Pid -eq $Context.Core) { 'Core' } elseif ($sample.Name -eq 'Nscry.Settings.exe') {
             $noSettings = $false
             'Settings'
         } else {
@@ -400,6 +432,7 @@ function Close-Settings($View, $Collector, $Context) {
         [pscustomobject]@{
             Mode = $Context.Mode; Batch = $Context.Batch; Round = $Context.Round; CorePID = $Context.Core
             SettingsPID = $View.SettingsPid; OpenMs = [Math]::Round($View.ReadyMs, 3)
+            InteractiveMs = $View.InteractiveMs
             OpenRequestUtc = $View.OpenRequestUtc
             CloseMs = $closeMs; Outcome = $outcome; ExitCode = $code
         }
@@ -442,6 +475,79 @@ function Write-IdleWindow($Context, $SettingsPid, $Stage, $StartUtc) {
         Stage = $Stage; StartUtc = $StartUtc; EndUtc = [DateTime]::UtcNow.ToString('o')
         CorePID = $Context.Core; SettingsPID = $SettingsPid
     }) 'idle-windows.csv'
+}
+
+function Save-TestHotkey($View, [string]$ConfigPath, [int]$Cycle) {
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    $before = Get-Content -Raw -LiteralPath $ConfigPath | ConvertFrom-Json
+    $original = if ($before.hotkeys.'core.undo') { $before.hotkeys.'core.undo' } else { 'Ctrl+Z' }
+    $shortcut = if ($original -eq 'Ctrl+Shift+Z') { 'Ctrl+Z' } else { 'Ctrl+Shift+Z' }
+    $step = 'hotkey editor showing current persisted value'
+    $edited = $false
+    $invoked = $false
+    $saved = $false
+    $failure = ''
+    try {
+        $editor = Wait-For {
+            $field = By-Id $View.Root 'core.undo'
+            if ($field -and $field.Current.IsEnabled -and
+                $field.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value -eq $original) { $field }
+        } $step
+        $editor.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue($shortcut)
+        $step = 'edited hotkey value'
+        [void](Wait-For {
+            $current = By-Id $View.Root 'core.undo'
+            $current -and $current.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value -eq $shortcut
+        } $step)
+        $edited = $true
+        $step = 'enabled Apply action'
+        $apply = Wait-For {
+            $button = By-Id $View.Root 'ApplySettings'
+            if ($button -and $button.Current.IsEnabled) { $button }
+        } $step
+        $previousStatus = By-Id $View.Root 'SettingsStatus'
+        $previousFeedback = if ($previousStatus) { $previousStatus.Current.Name }
+        $applyId = $apply.GetRuntimeId() -join ','
+        $apply.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+        $invoked = $true
+        $step = 'completed Apply'
+        # Poll the UI instead of opening settings.json while Core is replacing it.
+        [void](Wait-For {
+            $status = By-Id $View.Root 'SettingsStatus'
+            $message = if ($status) { $status.Current.Name }
+            if ($message -and $message -notin @('Working…', '处理中…')) {
+                if ($message -ne $previousFeedback) {
+                    if ($message -like 'Unable to save settings.json*') { throw $message }
+                    return $true
+                }
+                # A repeated save can reuse the same status. Successful Apply rebuilds the button.
+                $button = By-Id $View.Root 'ApplySettings'
+                if ($button -and ($button.GetRuntimeId() -join ',') -ne $applyId) { return $true }
+            }
+        } $step)
+        $step = 'persisted test hotkey'
+        $current = Get-Content -Raw -LiteralPath $ConfigPath | ConvertFrom-Json
+        if ([string]$current.hotkeys.'core.undo' -ne $shortcut) {
+            throw "Apply completed but settings.json does not contain $shortcut."
+        }
+        $saved = $true
+    } catch {
+        $failure = $_.Exception.Message
+        throw
+    } finally {
+        $feedback = try { $status = By-Id $View.Root 'SettingsStatus'; if ($status) { $status.Current.Name } } catch {}
+        $actual = try { (Get-Content -Raw -LiteralPath $ConfigPath | ConvertFrom-Json).hotkeys.'core.undo' } catch {}
+        Write-Rows ([pscustomobject]@{
+            Cycle = $Cycle; Before = $original; Requested = $shortcut; Persisted = $actual
+            EditObserved = $edited; ApplyInvoked = $invoked; Saved = $saved; LastStep = $step
+            SettingsStatus = $feedback; Error = $failure; ElapsedMs = [Math]::Round($clock.Elapsed.TotalMilliseconds, 3)
+        }) 'hotkey-saves.csv'
+    }
+}
+
+function Set-SettingsMinimized($View, [bool]$Minimized) {
+    [void][SettingsResourceProbe]::ShowWindowAsync($View.Window, $(if ($Minimized) { 6 } else { 9 }))
+    [void](Wait-For { [SettingsResourceProbe]::IsIconic($View.Window) -eq $Minimized } 'requested window state')
 }
 
 function Measure-LongSession($View, $Collector, $Context, [string]$ProfilePath) {
@@ -490,16 +596,7 @@ function Measure-LongSession($View, $Collector, $Context, [string]$ProfilePath) 
                 $stage = 'hotkeys_scroll'
             }
             45 {
-                $editor = Wait-For { By-Id $View.Root 'core.undo' } 'hotkey editor'
-                $value = $editor.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern)
-                $shortcut = if ($value.Current.Value -eq 'Ctrl+Shift+Z') { 'Ctrl+Z' } else { 'Ctrl+Shift+Z' }
-                $value.SetValue($shortcut)
-                $apply = Wait-For { By-Id $View.Root 'ApplySettings' } 'Apply action'
-                $apply.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
-                [void](Wait-For {
-                    $saved = Get-Content -Raw -LiteralPath $configPath | ConvertFrom-Json
-                    [string]$saved.hotkeys.'core.undo' -eq $shortcut
-                } 'persisted test hotkey')
+                Save-TestHotkey $View $configPath (1 + [int][Math]::Floor($second / 120))
                 $stage = 'hotkeys_saved'
             }
             55 {
@@ -511,13 +608,11 @@ function Measure-LongSession($View, $Collector, $Context, [string]$ProfilePath) 
                 $stage = 'general'
             }
             75 {
-                [void][SettingsResourceProbe]::ShowWindowAsync($View.Window, 6)
-                [void](Wait-For { [SettingsResourceProbe]::IsIconic($View.Window) } 'window minimized')
+                Set-SettingsMinimized $View $true
                 $stage = 'minimized'
             }
             95 {
-                [void][SettingsResourceProbe]::ShowWindowAsync($View.Window, 9)
-                [void](Wait-For { ![SettingsResourceProbe]::IsIconic($View.Window) } 'window restored')
+                Set-SettingsMinimized $View $false
                 $stage = 'restored'
             }
             default {
@@ -593,7 +688,7 @@ function Measure-Batch([string]$Mode, [int]$Batch, [bool]$NavigationOnly) {
         if (!$NavigationOnly -and !$IdleSettingsFirst) {
             Measure-CoreIdle $collector $context 'idle_baseline'
         }
-        for ($round = 1; $round -le $(if ($NavigationOnly -or $LongSessionSeconds) { 1 } else { $RoundsPerBatch }); $round++) {
+        for ($round = 1; $round -le $(if ($NavigationOnly -or $LongSessionSeconds -or $HotkeySaveSmokeRounds) { 1 } else { $RoundsPerBatch }); $round++) {
             $context.Round = $round
             # Three local observations plus the uninterrupted batch baseline.
             $before = [Diagnostics.Stopwatch]::StartNew()
@@ -606,6 +701,18 @@ function Measure-Batch([string]$Mode, [int]$Batch, [bool]$NavigationOnly) {
             Save-HandleInventory $context 'open_steady'
             if ($LongSessionSeconds) {
                 Measure-LongSession $view $collector $context $profilePath
+            } elseif ($HotkeySaveSmokeRounds) {
+                for ($iteration = 1; $iteration -le $HotkeySaveSmokeRounds; $iteration++) {
+                    [void](Select-SettingsPage $view 'WinUI' 'Appearance')
+                    [void](Select-SettingsPage $view 'WinUI' 'Hotkeys')
+                    [void](Scroll-Hotkeys $view 'WinUI')
+                    Save-TestHotkey $view (Join-Path $profilePath 'Nskry/config/settings.json') $iteration
+                    [void](Select-SettingsPage $view 'WinUI' 'Plugins')
+                    [void](Select-SettingsPage $view 'WinUI' 'General')
+                    Set-SettingsMinimized $view $true
+                    Set-SettingsMinimized $view $false
+                    Write-ProgressLine "hotkey save smoke $iteration / $HotkeySaveSmokeRounds"
+                }
             } elseif ($NavigationOnly) {
                 for ($loop = 1; $loop -le $FourPageLoops; $loop++) {
                     foreach ($page in 'Appearance', 'Hotkeys', 'Plugins', 'General') {
@@ -650,6 +757,10 @@ function Measure-Batch([string]$Mode, [int]$Batch, [bool]$NavigationOnly) {
                 Measure-CoreIdle $collector $context 'idle_after_close'
             }
         }
+    } catch {
+        @{ Batch = $Batch; Mode = $Mode; Error = $_.Exception.Message; Stack = $_.ScriptStackTrace } |
+            ConvertTo-Json | Set-Content -LiteralPath (Join-Path $output 'failure.json') -Encoding utf8
+        throw
     } finally { if ($core) { Stop-Core $core $main } }
 }
 

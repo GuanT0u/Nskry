@@ -27,9 +27,9 @@ if ($Short -and $IdleSeconds) { throw 'Choose either -Short or an idle compariso
 if ($FrameProbe -and !$Short) { throw '-FrameProbe requires -Short.' }
 if ($FrameProbe -and $PluginDirectories.Count) { throw 'The desktop frame probe uses its own empty fixture profile.' }
 if (Test-Path -LiteralPath $out) { throw 'Use a new output directory.' }
-if (Get-Process Nskry,Nskry.Settings -ErrorAction SilentlyContinue |
+if (Get-Process Nscry,Nscry.Settings -ErrorAction SilentlyContinue |
     Where-Object SessionId -eq ([Diagnostics.Process]::GetCurrentProcess().SessionId)) {
-    throw 'Exit the active Nskry instance before tracing.'
+    throw 'Exit the active Nscry instance before tracing.'
 }
 [void](New-Item -ItemType Directory -Path $out)
 $status = wpr -status 2>&1 | Out-String

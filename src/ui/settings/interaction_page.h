@@ -10,6 +10,8 @@ class InteractionPage {
     }
     void Load(InteractionStyle);
     InteractionStyle Value();
+    void EnsureVisible(HWND control);
+    void SetHeadingFont(HFONT font);
 
   private:
     static LRESULT CALLBACK Proc(HWND, UINT, WPARAM, LPARAM);
@@ -21,6 +23,7 @@ class InteractionPage {
         int x, y, w, h;
     };
     std::vector<Item> m_items;
+    std::vector<HWND> m_headings;
     HWND m_hwnd{};
     int m_scroll{};
     InteractionStyle m_style;

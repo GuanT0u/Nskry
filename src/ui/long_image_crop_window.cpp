@@ -72,7 +72,7 @@ LongImageCropWindow::LongImageCropWindow(HBITMAP bitmap, int width, int height,
     const int windowH = (std::min)(760, workH);
 
     m_hwnd = ::CreateWindowExW(WS_EX_TOPMOST | WS_EX_APPWINDOW, kClassName,
-        EditorText(L"Nskry — Image editor", L"Nskry — 图片编辑"), WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU |
+        EditorText(L"Nscry — Image editor", L"Nscry — 图片编辑"), WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU |
             WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_CLIPCHILDREN,
         work.left + (workW - windowW) / 2, work.top + (workH - windowH) / 2,
         windowW, windowH, nullptr, nullptr,
@@ -101,7 +101,9 @@ bool LongImageCropWindow::Show(HWND owner) {
 LRESULT CALLBACK LongImageCropWindow::WndProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
     if (message == WM_NCCREATE) {
         const auto* cs = reinterpret_cast<const CREATESTRUCTW*>(lp);
-        ::SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(cs->lpCreateParams));
+        auto* self = static_cast<LongImageCropWindow*>(cs->lpCreateParams);
+        self->m_hwnd = hwnd; // WM_CREATE lays out and styles this window's child controls.
+        ::SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(self));
     }
     auto* self = reinterpret_cast<LongImageCropWindow*>(::GetWindowLongPtrW(hwnd, GWLP_USERDATA));
     if (message == WM_NCDESTROY && self) {
@@ -165,7 +167,7 @@ LRESULT LongImageCropWindow::HandleMessage(HWND hwnd, UINT message, WPARAM wp, L
     case WM_SYSCOLORCHANGE:
         m_palette = GetDesktopPalette();
         desktop_style::StyleButtons(hwnd, DesktopUiPreferences().theme, kApplyId, kConfirmCutId);
-        ::SetWindowTextW(hwnd, UiText(L"Nskry — Image editor", L"Nskry — 图片编辑"));
+        ::SetWindowTextW(hwnd, UiText(L"Nscry — Image editor", L"Nscry — 图片编辑"));
         RefreshLabels();
         ::InvalidateRect(hwnd, nullptr, TRUE);
         return 0;
@@ -528,16 +530,20 @@ void LongImageCropWindow::LayoutControls() {
         place(::GetDlgItem(m_hwnd, id), cutX, client.bottom - Dip(124), width);
         cutX += Dip(width + 4);
     }
-    const int cancelX = (std::max)(0, static_cast<int>(client.right - Dip(100)));
-    const int applyX = (std::max)(0, cancelX - Dip(170));
-    const int imageActionX = (std::max)(Dip(12), applyX - Dip(126));
+    const auto dpi = ::GetDpiForWindow(m_hwnd);
+    const int contentWidth = ::MulDiv(client.right, 96, dpi ? dpi : 96);
+    const int applyWidth = std::clamp(contentWidth / 3, 116, 192);
+    const int cancelX = (std::max)(0, static_cast<int>(client.right - Dip(112)));
+    const int applyX = (std::max)(0, cancelX - Dip(applyWidth + 8));
+    const int imageActionWidth = std::clamp(contentWidth / 4, 96, 160);
+    const int imageActionX = (std::max)(Dip(12), applyX - Dip(imageActionWidth + 8));
     place(m_zoomOutButton, Dip(12), upperY, 64);
     place(m_zoomInButton, Dip(82), upperY, 64);
     place(m_copyButton, Dip(152), upperY, 70);
     place(m_saveButton, Dip(228), upperY, 70);
-    place(m_cancelButton, cancelX, lowerY, 86);
-    place(m_applyButton, applyX, lowerY, 160);
-    if (m_imageActionButton) place(m_imageActionButton, imageActionX, lowerY, 118);
+    place(m_cancelButton, cancelX, lowerY, 100);
+    place(m_applyButton, applyX, lowerY, applyWidth);
+    if (m_imageActionButton) place(m_imageActionButton, imageActionX, lowerY, imageActionWidth);
 }
 
 void LongImageCropWindow::RefreshLabels() {
@@ -592,7 +598,7 @@ void LongImageCropWindow::ConfirmCut() {
     if (!m_cutMode || !m_hasCut) return;
     m_model.SetCrop({m_cropLeft, m_cropTop, m_cropRight, m_cropBottom});
     if (!m_model.Cut(m_cutMode == 2, m_cutFirst, m_cutSecond)) {
-        ::MessageBoxW(m_hwnd, L"Choose two different lines inside the crop, leaving at least one pixel.\nThe history/fragment limit may also have been reached.", L"Nskry", MB_ICONINFORMATION); return;
+        ::MessageBoxW(m_hwnd, L"Choose two different lines inside the crop, leaving at least one pixel.\nThe history/fragment limit may also have been reached.", L"Nscry", MB_ICONINFORMATION); return;
     }
     m_hasCut = false; SyncModel();
 }
@@ -907,7 +913,7 @@ HBITMAP LongImageCropWindow::CreateRegionBitmap(RECT sourceRegion) const {
 void LongImageCropWindow::ApplyCrop() {
     HBITMAP cropped = CreateCroppedBitmap();
     if (!cropped) {
-        ::MessageBoxW(m_hwnd, EditorText(L"Failed to crop the screenshot.", L"无法裁剪截图。"), L"Nskry", MB_ICONERROR);
+        ::MessageBoxW(m_hwnd, EditorText(L"Failed to crop the screenshot.", L"无法裁剪截图。"), L"Nscry", MB_ICONERROR);
         return;
     }
     if (m_apply) {
@@ -916,7 +922,7 @@ void LongImageCropWindow::ApplyCrop() {
         } catch (...) {
             // Ownership transfers when the callback is invoked; it remains the
             // callback's responsibility even when it reports failure by throwing.
-            ::MessageBoxW(m_hwnd, EditorText(L"Failed to open the annotation editor.", L"无法打开标注编辑器。"), L"Nskry", MB_ICONERROR);
+            ::MessageBoxW(m_hwnd, EditorText(L"Failed to open the annotation editor.", L"无法打开标注编辑器。"), L"Nscry", MB_ICONERROR);
             return;
         }
     } else {
@@ -930,7 +936,7 @@ void LongImageCropWindow::ExportCrop(bool save) {
     if (!callback) return;
     HBITMAP cropped = CreateCroppedBitmap();
     if (!cropped) {
-        ::MessageBoxW(m_hwnd, EditorText(L"Failed to prepare the cropped screenshot.", L"无法准备裁剪后的截图。"), L"Nskry", MB_ICONERROR);
+        ::MessageBoxW(m_hwnd, EditorText(L"Failed to prepare the cropped screenshot.", L"无法准备裁剪后的截图。"), L"Nscry", MB_ICONERROR);
         return;
     }
     bool exported = false;
@@ -944,7 +950,7 @@ void LongImageCropWindow::RunImageAction(size_t actionIndex) {
     if (actionIndex >= m_imageActions.size()) return;
     HBITMAP cropped = CreateRegionBitmap(m_ocrSelection);
     if (!cropped) {
-        ::MessageBoxW(m_hwnd, EditorText(L"Failed to prepare the selected screenshot area.", L"无法准备选中的截图区域。"), L"Nskry", MB_ICONERROR);
+        ::MessageBoxW(m_hwnd, EditorText(L"Failed to prepare the selected screenshot area.", L"无法准备选中的截图区域。"), L"Nscry", MB_ICONERROR);
         return;
     }
     RECT region{};

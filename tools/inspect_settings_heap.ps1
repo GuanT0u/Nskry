@@ -28,8 +28,8 @@ try {
     $clock = [Diagnostics.Stopwatch]::StartNew()
     while ($window -eq [IntPtr]::Zero -and $clock.Elapsed.TotalSeconds -lt 15 -and !$test.HasExited) {
         foreach ($item in [SettingsResourceProbe]::Descendants($test.Id, [SettingsResourceProbe]::Snapshot())) {
-            if ($item.Name -ne 'Nskry.Settings.exe') { continue }
-            $window = [SettingsResourceProbe]::FindWindow($item.Pid, $false, $null, 'Nskry Settings (Preview)')
+            if ($item.Name -ne 'Nscry.Settings.exe') { continue }
+            $window = [SettingsResourceProbe]::FindWindow($item.Pid, $false, $null, 'Nscry Settings (Preview)')
             if ($window -ne [IntPtr]::Zero) { $settingsPid = $item.Pid; break }
         }
         if ($window -eq [IntPtr]::Zero) { Start-Sleep -Milliseconds 100 }

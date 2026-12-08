@@ -1,4 +1,4 @@
-# Nskry — 插件化架构设计与功能路线图
+# Nscry — 插件化架构设计与功能路线图
 
 > 历史设计档案。2026-10-12 核对：Stage A–G、基础编辑、长截图和 OCR 已实现；翻译和录屏尚未交付。
 > 下方早期 SDK、目录布局、`nskry-edit.dll` 和技术预选描述保留作演进记录，不能作为当前交付规范。
@@ -8,7 +8,7 @@
 
 ## 1. 设计理念
 
-Nskry 的核心理念是 **"极致轻量的可组装工具箱"**：
+Nscry 的核心理念是 **"极致轻量的可组装工具箱"**：
 - **核心轻量**：控制后台稳态资源；早期体积目标不代表当前发行物测量结果
 - **按需扩展**：截长图、OCR、翻译、录屏等功能各自独立为插件 DLL，用户按需下载
 - **开放生态**：提供清晰的 C++ 插件开发 SDK，社区可自行开发插件
@@ -87,7 +87,7 @@ struct NskryPluginInfo {
     const wchar_t* name;          // "OCR 文字识别"
     const wchar_t* id;            // "nskry-ocr"
     const wchar_t* version;       // "1.0.0"
-    const wchar_t* author;        // "Nskry Team"
+    const wchar_t* author;        // "Nscry Team"
     const wchar_t* description;   // "识别截图中的文字并复制到剪贴板"
     const wchar_t* iconSvg;       // 工具栏按钮的 SVG 图标 (可选)
     uint32_t       caps;          // NskryPluginCaps 组合
@@ -193,7 +193,7 @@ extern "C" {
 ## 5. 目录结构规划
 
 ```
-Nskry/
+Nscry/
 ├── CMakeLists.txt                 # 顶层 CMake
 ├── sdk/
 │   └── nskry_plugin.h             # 公开的插件 SDK 头文件
@@ -228,7 +228,7 @@ Nskry/
 │   ├── plugin-dev-guide.md        # 插件开发指南
 │   └── architecture.md            # 架构文档
 └── build/
-    └── Nskry.exe                  # ✅ 已编译通过
+    └── Nscry.exe                  # ✅ 已编译通过
 ```
 
 ---

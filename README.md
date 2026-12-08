@@ -1,4 +1,4 @@
-# Nskry
+# Nscry
 
 轻量级 Windows 截图、长截图与画中画监控工具，支持离线 OCR 文字识别和截图标注。
 
@@ -53,7 +53,7 @@ cmd /c "`"$vcvars`" > nul 2>&1 && cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Rel
 iscc installer/NskrySetup.iss
 ```
 
-安装器会显示当前 `installer/bundled/` 中实际存在的官方插件作为可选组件，并通过 Nskry 自己的插件安装流程完成校验和安装。
+安装器会显示当前 `installer/bundled/` 中实际存在的官方插件作为可选组件，并通过 Nscry 自己的插件安装流程完成校验和安装。
 翻译已有[中英离线开发 MVP](plugins/nskry-translate/README.md)，需单独准备运行时/语言包，尚未通过正式发行门禁，不随安装器发布；在线引擎尚未实现。
 配套新版 Core、OCR 0.6.3 与翻译 0.2.0 支持 OCR 结果页一键交接翻译，以及框选后自动判断中英方向并翻译；语言包可复用。
 录屏需要同轮构建的 Core，范围、资源实测及待验收限制见 [录屏说明](plugins/nskry-record/README.md)。
@@ -80,14 +80,14 @@ C++20 · Win32 API · D3D11 · Windows.Graphics.Capture · Windows OCR · ONNX R
 
 ## License
 
-Nskry is licensed under the GNU General Public License, version 3 or later
+Nscry is licensed under the GNU General Public License, version 3 or later
 (GPL-3.0-or-later). See [LICENSE](LICENSE) for the notice and [COPYING](COPYING)
 for the full license. The Covered Host additionally carries the custom
-[Nskry Independent Open-Source Plugin Exception 1.0](PLUGIN_EXCEPTION).
+[Nscry Independent Open-Source Plugin Exception 1.0](PLUGIN_EXCEPTION).
 GPL permits compliant paid redistribution; it does not
-grant official certification or imply Nskry endorsement.
+grant official certification or imply Nscry endorsement.
 
 允许合规地销售 fork、收费分发及提供安装服务；请明确
-[Nskry 原项目来源](https://github.com/GuanT0u/Nskry)，保留适用版权/许可声明，区分第三方服务与官方。
+[Nscry 原项目来源](https://github.com/GuanT0u/Nskry)，保留适用版权/许可声明，区分第三方服务与官方。
 独立开源插件可以自行选择开源许可证，通过公开 SDK 结合宿主无需仅因结合而改用 GPL。
 例外不覆盖闭源插件、不改变 Core 修改和第三方依赖许可，也不追溯适用于未附例外的旧发行物。

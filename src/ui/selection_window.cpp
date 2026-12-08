@@ -7,6 +7,7 @@
 #include "ui/rounded_panel.h"
 #include "ui/plugin_toolbar_icon.h"
 #include "ui/ui_preferences.h"
+#include "nskry_adjacent_preview.h"
 #include <windowsx.h>
 #include <oleacc.h>
 #include <shellscalingapi.h>
@@ -20,8 +21,9 @@ namespace nskry {
 // ============================================================================
 
 SelectionWindow::SelectionWindow(CompletionCallback onComplete, std::vector<PluginToolbarAction> pluginActions,
-    SelectionAction direct,std::wstring directPlugin)
-    : m_directAction(direct),m_directPlugin(std::move(directPlugin)),m_onComplete(std::move(onComplete)), m_pluginActions(std::move(pluginActions))
+    SelectionAction direct,std::wstring directPlugin,std::wstring directActionId)
+    : m_directAction(direct),m_directPlugin(std::move(directPlugin)),m_directActionId(std::move(directActionId)),
+      m_onComplete(std::move(onComplete)),m_pluginActions(std::move(pluginActions))
 {
     m_windows = WindowEnumerator::GetAllVisibleWindows();
 
@@ -29,6 +31,7 @@ SelectionWindow::SelectionWindow(CompletionCallback onComplete, std::vector<Plug
     m_vY = ::GetSystemMetrics(SM_YVIRTUALSCREEN);
     m_vW = ::GetSystemMetrics(SM_CXVIRTUALSCREEN);
     m_vH = ::GetSystemMetrics(SM_CYVIRTUALSCREEN);
+    m_toolbarPalette = GetDesktopPalette();
 
     TakeSnapshot();
 
@@ -50,7 +53,7 @@ SelectionWindow::SelectionWindow(CompletionCallback onComplete, std::vector<Plug
 
     m_hwnd = ::CreateWindowExW(
         WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
-        kClassName, L"Nskry Selection", WS_POPUP | WS_CLIPCHILDREN,
+        kClassName, L"Nscry Selection", WS_POPUP | WS_CLIPCHILDREN,
         m_vX, m_vY, m_vW, m_vH,
         nullptr, nullptr, ::GetModuleHandleW(nullptr), this);
     // Snapshot pixels were taken BEFORE this window existed. CaptureSelectedRegion
@@ -163,7 +166,21 @@ LRESULT SelectionWindow::HandleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
         ::SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
         break;
     case WM_MOUSEMOVE:   OnMouseMove(GET_X_LPARAM(lp), GET_Y_LPARAM(lp)); return 0;
+    case WM_MOUSEWHEEL:
+    case WM_MOUSEHWHEEL:
+        if (!::IsRectEmpty(&m_previewViewport)) {
+            POINT point{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+            ::ScreenToClient(hwnd, &point);
+            if (::PtInRect(&m_previewViewport, point)) {
+                const int delta = GET_WHEEL_DELTA_WPARAM(wp) * ::MulDiv(64, m_toolbarDpi, 96) / WHEEL_DELTA;
+                ScrollPreview(msg == WM_MOUSEHWHEEL ? delta : -delta,
+                              msg == WM_MOUSEHWHEEL || (GET_KEYSTATE_WPARAM(wp) & MK_SHIFT));
+                return 0;
+            }
+        }
+        break;
     case WM_LBUTTONDBLCLK:
+        if (m_previewPending) return 0;
         if (m_state == State::Selected && HitTest(GET_X_LPARAM(lp), GET_Y_LPARAM(lp)) != HitZone::Toolbar) {
             CommitTextEdit();
             const POINT local{GET_X_LPARAM(lp) - m_finalRect.left, GET_Y_LPARAM(lp) - m_finalRect.top};
@@ -191,6 +208,10 @@ LRESULT SelectionWindow::HandleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
         return 0;
 
     case WM_RBUTTONUP:
+        if (m_previewPending || m_previewBitmap) {
+            FinishWithAction(SelectionAction::Cancel);
+            return 0;
+        }
         if (m_annotationEngine.GetTool() != ToolType::None) {
             CommitTextEdit();
             m_annotationEngine.SetTool(ToolType::None);
@@ -209,7 +230,25 @@ LRESULT SelectionWindow::HandleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
         break;
 
     case WM_KEYDOWN:case WM_SYSKEYDOWN:
+        if ((m_previewPending || m_previewBitmap) && (wp == VK_ESCAPE || Shortcut(L"core.cancel", UINT(wp)))) {
+            FinishWithAction(SelectionAction::Cancel);
+            return 0;
+        }
+        if (m_previewPending) {
+            if (msg == WM_KEYDOWN) HandleToolbarKey(wp);
+            return 0;
+        }
+        if (msg == WM_KEYDOWN && !::IsRectEmpty(&m_previewViewport) && (wp == VK_PRIOR || wp == VK_NEXT)) {
+            const int page = m_previewViewport.bottom - m_previewViewport.top;
+            ScrollPreview(wp == VK_NEXT ? page : -page, false);
+            return 0;
+        }
         if (m_state == State::Annotating && HandleShapeConstraintKey(m_annotationEngine, UINT(wp), true)) {
+            ::InvalidateRect(hwnd, nullptr, FALSE);
+            return 0;
+        }
+        if (m_state == State::Selected && !m_hTextEdit && IsAnnotationDeleteKey(msg, wp) &&
+            m_annotationEngine.DeleteSelected()) {
             ::InvalidateRect(hwnd, nullptr, FALSE);
             return 0;
         }
@@ -226,12 +265,14 @@ LRESULT SelectionWindow::HandleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
         }
         {
             if (Shortcut(L"core.undo",UINT(wp))) {
+                ClearPreview();
                 CommitTextEdit();
                 m_annotationEngine.Undo();
                 ::InvalidateRect(m_hwnd, nullptr, FALSE);
                 return 0;
             }
             if (Shortcut(L"core.redo",UINT(wp))) {
+                ClearPreview();
                 CommitTextEdit();
                 m_annotationEngine.Redo();
                 ::InvalidateRect(m_hwnd, nullptr, FALSE);
@@ -410,43 +451,43 @@ void SelectionWindow::OnMouseMove(int x, int y) {
         m_adjustLastPt = { x, y };
         RECT r = m_finalRect;
 
-        switch (m_activeZone) {
-        case HitZone::Inside:      ::OffsetRect(&r, dx, dy); break;
-        case HitZone::Left:        r.left += dx; break;
-        case HitZone::Right:       r.right += dx; break;
-        case HitZone::Top:         r.top += dy; break;
-        case HitZone::Bottom:      r.bottom += dy; break;
-        case HitZone::TopLeft:     r.left += dx; r.top += dy; break;
-        case HitZone::TopRight:    r.right += dx; r.top += dy; break;
-        case HitZone::BottomLeft:  r.left += dx; r.bottom += dy; break;
-        case HitZone::BottomRight: r.right += dx; r.bottom += dy; break;
-        default: break;
+        const auto previousZone = m_activeZone;
+        auto edges = static_cast<unsigned>(m_activeZone);
+        const auto mask = [](HitZone edge) { return static_cast<unsigned>(edge); };
+        if (m_activeZone == HitZone::Inside) {
+            ::OffsetRect(&r, dx, dy);
+        } else {
+            if (edges & mask(HitZone::Left)) r.left += dx;
+            if (edges & mask(HitZone::Right)) r.right += dx;
+            if (edges & mask(HitZone::Top)) r.top += dy;
+            if (edges & mask(HitZone::Bottom)) r.bottom += dy;
+            // Once an axis crosses its anchor, subsequent deltas must follow the new edge.
+            if (r.left > r.right) {
+                std::swap(r.left, r.right);
+                edges ^= mask(HitZone::Left) | mask(HitZone::Right);
+            }
+            if (r.top > r.bottom) {
+                std::swap(r.top, r.bottom);
+                edges ^= mask(HitZone::Top) | mask(HitZone::Bottom);
+            }
+            m_activeZone = static_cast<HitZone>(edges);
+            if (m_activeZone != previousZone) UpdateCursor(m_activeZone);
         }
 
-        if (r.left > r.right) std::swap(r.left, r.right);
-        if (r.top > r.bottom) std::swap(r.top, r.bottom);
-
-        r.left   = (std::max)(0, static_cast<int>(r.left));
-        r.top    = (std::max)(0, static_cast<int>(r.top));
-        r.right  = (std::min)(m_vW, static_cast<int>(r.right));
-        r.bottom = (std::min)(m_vH, static_cast<int>(r.bottom));
+        r.left = std::clamp(r.left, 0L, static_cast<LONG>(m_vW));
+        r.right = std::clamp(r.right, 0L, static_cast<LONG>(m_vW));
+        r.top = std::clamp(r.top, 0L, static_cast<LONG>(m_vH));
+        r.bottom = std::clamp(r.bottom, 0L, static_cast<LONG>(m_vH));
 
         m_finalRect = r;
         if (precision && m_activeZone != HitZone::Inside) {
             // Match the physical cursor to the damped edge/corner. The next
             // mouse delta then starts from this reduced-speed position too.
             POINT snapped{ x, y };
-            switch (m_activeZone) {
-            case HitZone::Left:        snapped.x = r.left; break;
-            case HitZone::Right:       snapped.x = r.right; break;
-            case HitZone::Top:         snapped.y = r.top; break;
-            case HitZone::Bottom:      snapped.y = r.bottom; break;
-            case HitZone::TopLeft:     snapped = { r.left, r.top }; break;
-            case HitZone::TopRight:    snapped = { r.right, r.top }; break;
-            case HitZone::BottomLeft:  snapped = { r.left, r.bottom }; break;
-            case HitZone::BottomRight: snapped = { r.right, r.bottom }; break;
-            default: break;
-            }
+            if (edges & mask(HitZone::Left)) snapped.x = r.left;
+            if (edges & mask(HitZone::Right)) snapped.x = r.right;
+            if (edges & mask(HitZone::Top)) snapped.y = r.top;
+            if (edges & mask(HitZone::Bottom)) snapped.y = r.bottom;
             POINT screenPoint{ snapped.x + m_vX, snapped.y + m_vY };
             ::SetCursorPos(screenPoint.x, screenPoint.y);
             m_adjustLastPt = snapped;
@@ -481,6 +522,11 @@ void SelectionWindow::OnLButtonDown(int x, int y) {
                 return;
             }
         }
+        if (m_previewPending) return;
+        if (m_previewBitmap) {
+            if (::PtInRect(&m_previewViewport, pt)) return;
+            ClearPreview();
+        }
         if (m_toolbarFocus >= 0) { m_toolbarFocus = -1; NotifyToolbarFocus(); }
         ::InvalidateRect(m_hwnd, nullptr, FALSE);
 
@@ -513,6 +559,7 @@ void SelectionWindow::OnLButtonDown(int x, int y) {
             m_state = State::Adjusting;
             UpdateAccessibleToolbar();
             m_activeZone = zone;
+            m_adjustStartRect = m_finalRect;
             m_adjustLastPt = { x, y };
             m_adjustRemainderX = 0.0;
             m_adjustRemainderY = 0.0;
@@ -549,11 +596,13 @@ void SelectionWindow::OnLButtonUp(int x, int y) {
 
         m_finalRect = activeRect;
         m_state     = State::Selected;
-        if(m_directAction!=SelectionAction::Cancel){FinishWithAction(m_directAction,m_directPlugin);return;}
+        if(m_directAction!=SelectionAction::Cancel){FinishWithAction(m_directAction,m_directPlugin,m_directActionId);return;}
         BuildToolbar(m_finalRect);
         ::InvalidateRect(m_hwnd, nullptr, FALSE);
     }
     else if (m_state == State::Adjusting) {
+        if (x != m_adjustLastPt.x || y != m_adjustLastPt.y) OnMouseMove(x, y);
+        if (::IsRectEmpty(&m_finalRect)) m_finalRect = m_adjustStartRect;
         ::ReleaseCapture();
         m_state = State::Selected;
         BuildToolbar(m_finalRect);
@@ -601,6 +650,10 @@ void SelectionWindow::CommitTextEdit() {
 // ============================================================================
 
 void SelectionWindow::ActivateToolbarItem(ToolbarItem item) {
+    const bool cancel = item.type == ToolbarItemType::Action && item.action == SelectionAction::Cancel;
+    if (m_previewPending && !cancel) return;
+    if (m_previewBitmap && item.type != ToolbarItemType::Action && item.type != ToolbarItemType::More)
+        ClearPreview();
     CommitTextEdit();
     switch (item.type) {
     case ToolbarItemType::Action:
@@ -1014,6 +1067,8 @@ void SelectionWindow::DrawInfoBox(HDC hdc, RECT selRect) {
 
     wchar_t text[64];
     ::_snwprintf_s(text, _TRUNCATE, L"%d \u00D7 %d", w, h);
+    if (m_previewPending)
+        wcscpy_s(text, UiText(L"Translating…  ·  Esc to close", L"正在翻译…  ·  Esc 关闭"));
 
     HFONT oldFont = static_cast<HFONT>(::SelectObject(hdc, m_font));
     ::SetBkMode(hdc, TRANSPARENT);
@@ -1021,18 +1076,24 @@ void SelectionWindow::DrawInfoBox(HDC hdc, RECT selRect) {
     SIZE sz{};
     ::GetTextExtentPoint32W(hdc, text, static_cast<int>(wcslen(text)), &sz);
 
-    int px = selRect.left;
-    int py = selRect.top - sz.cy - 6;
-    if (py < 2) py = selRect.top + 2;
-
-    RECT bgRect = { px, py, px + sz.cx + 12, py + sz.cy + 4 };
-
-    HBRUSH bg = ::CreateSolidBrush(RGB(30, 30, 35));
-    ::FillRect(hdc, &bgRect, bg);
-    ::DeleteObject(bg);
-
-    ::SetTextColor(hdc, RGB(200, 200, 210));
-    ::TextOutW(hdc, px + 6, py + 2, text, static_cast<int>(wcslen(text)));
+    const auto dip = [this](int n) { return ::MulDiv(n, m_toolbarDpi, 96); };
+    const int padX = dip(8), padY = dip(3), gap = dip(5);
+    const int badgeWidth = sz.cx + padX * 2, badgeHeight = sz.cy + padY * 2;
+    RECT client{};
+    ::GetClientRect(m_hwnd, &client);
+    const int px = std::clamp<int>(selRect.left, 0, (std::max)(0, int(client.right) - badgeWidth));
+    int py = selRect.top - badgeHeight - gap;
+    if (py < gap) py = selRect.top + gap;
+    py = std::clamp(py, 0, (std::max)(0, int(client.bottom) - badgeHeight));
+    const RECT badge{px, py, px + badgeWidth, py + badgeHeight};
+    const auto &palette = m_toolbarPalette;
+    {
+        Gdiplus::Graphics surface(hdc);
+        surface.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+        PaintRoundedPanel(surface, badge, dip(desktop_style::ControlRadius), palette.panel, palette.border);
+    }
+    ::SetTextColor(hdc, palette.text);
+    ::TextOutW(hdc, px + padX, py + padY, text, static_cast<int>(wcslen(text)));
 
     ::SelectObject(hdc, oldFont);
 }
@@ -1064,6 +1125,67 @@ HBITMAP SelectionWindow::CaptureSelectedRegion(RECT localRect) {
 // Finish and invoke callback
 // ============================================================================
 
+void SelectionWindow::ClearPreview() {
+    m_previewBitmap.reset();
+    m_previewViewport = {};
+    m_previewSize = {};
+    m_previewOffset = {};
+    ::InvalidateRect(m_hwnd, nullptr, FALSE);
+}
+
+void SelectionWindow::ScrollPreview(int pixels, bool horizontal) {
+    auto &offset = horizontal ? m_previewOffset.x : m_previewOffset.y;
+    const LONG excess = horizontal ? m_previewSize.cx - (m_previewViewport.right - m_previewViewport.left)
+                                   : m_previewSize.cy - (m_previewViewport.bottom - m_previewViewport.top);
+    offset = std::clamp(offset + pixels, 0L, (std::max)(0L, excess));
+    ::InvalidateRect(m_hwnd, &m_previewViewport, FALSE);
+}
+
+void SelectionWindow::DrawPreview(HDC dc, const RECT& destination) {
+    const auto previous = ::SelectObject(m_hdcSnapshot, m_previewBitmap.get());
+    if (!previous || previous == HGDI_ERROR) return;
+    ::BitBlt(dc, destination.left, destination.top, destination.right - destination.left, destination.bottom - destination.top,
+             m_hdcSnapshot, m_previewOffset.x, m_previewOffset.y, SRCCOPY);
+    ::SelectObject(m_hdcSnapshot, previous);
+}
+
+bool SelectionWindow::CompletePreview(HBITMAP bitmap, bool adjacent) {
+    if (!m_previewPending || !m_hwnd) return false;
+    RECT viewport{};
+    BITMAP dimensions{};
+    if (bitmap) {
+        if (!::GetObjectW(bitmap, sizeof(dimensions), &dimensions)) return false;
+        if (adjacent) {
+            RECT anchor = m_finalRect;
+            ::OffsetRect(&anchor, m_vX, m_vY);
+            const auto monitor = ::MonitorFromRect(&anchor, MONITOR_DEFAULTTONEAREST);
+            MONITORINFO display{sizeof(display)};
+            if (!::GetMonitorInfoW(monitor, &display)) return false;
+            anchor.top -= ::MulDiv(28, m_toolbarDpi, 96); // Selection dimensions badge.
+            for (const auto& item : m_toolbarItems) {
+                RECT bounds = item.rect;
+                ::OffsetRect(&bounds, m_vX, m_vY);
+                ::UnionRect(&anchor, &anchor, &bounds);
+            }
+            viewport = PlaceAdjacentPreview(display.rcWork, anchor, {dimensions.bmWidth, dimensions.bmHeight},
+                                           ::MulDiv(8, m_toolbarDpi, 96), ::MulDiv(64, m_toolbarDpi, 96));
+            if (::IsRectEmpty(&viewport)) return false;
+            ::OffsetRect(&viewport, -m_vX, -m_vY);
+        } else if (dimensions.bmWidth != m_finalRect.right - m_finalRect.left ||
+                   dimensions.bmHeight != m_finalRect.bottom - m_finalRect.top) {
+            return false;
+        }
+        m_previewBitmap.reset(static_cast<HBITMAP>(::CopyImage(bitmap, IMAGE_BITMAP, 0, 0, LR_CREATEDIBSECTION)));
+        if (!m_previewBitmap) return false;
+    }
+    m_previewPending = false;
+    m_previewViewport = viewport;
+    m_previewSize = {dimensions.bmWidth, dimensions.bmHeight};
+    m_previewOffset = {};
+    ::InvalidateRect(m_hwnd, nullptr, FALSE);
+    return true;
+}
+
 void SelectionWindow::FinishWithAction(SelectionAction action, std::wstring pluginId, std::wstring actionId) {
     SelectionResult result{};
 
@@ -1084,16 +1206,31 @@ void SelectionWindow::FinishWithAction(SelectionAction action, std::wstring plug
         result.crop.width  = result.bitmapWidth;
         result.crop.height = result.bitmapHeight;
 
-        if (action == SelectionAction::Pin || action == SelectionAction::PiP)
+        const bool usePreview = m_previewBitmap && (action == SelectionAction::Copy || action == SelectionAction::Save ||
+                                                   action == SelectionAction::Edit || action == SelectionAction::Pin);
+        if (!usePreview && (action == SelectionAction::Pin || action == SelectionAction::PiP))
             result.annotationEngine = m_annotationEngine.Clone();
 
-        if (action != SelectionAction::PiP) {
+        if (usePreview) {
+            result.bitmapWidth = m_previewSize.cx;
+            result.bitmapHeight = m_previewSize.cy;
+            result.bitmap = std::move(m_previewBitmap);
+        } else if (action != SelectionAction::PiP) {
             result.bitmap.reset(action == SelectionAction::Pin || m_annotationEngine.IsEmpty()
                 ? CaptureSelectedRegion(m_finalRect)
                 : m_annotationEngine.BakeToBitmap(m_hdcSnapshot, m_finalRect, result.bitmapWidth, result.bitmapHeight));
         }
     }
 
+    if (action == SelectionAction::Plugin && m_directAction == SelectionAction::Cancel && result.pluginActionId.empty() &&
+        result.bitmap && m_onPreview) {
+        m_previewPending = true;
+        if (m_onPreview(result)) {
+            ::InvalidateRect(m_hwnd, nullptr, FALSE);
+            return;
+        }
+        m_previewPending = false;
+    }
     auto completion=m_onComplete;
     Close();
     if (completion) completion(action, std::move(result));
@@ -1140,7 +1277,9 @@ void SelectionWindow::OnPaint(HWND hwnd) {
             m_hdcSnapshot, activeRect.left, activeRect.top, SRCCOPY);
 
         // 4.1 Render annotations in activeRect
-        if (m_state == State::Selected || m_state == State::Adjusting || m_state == State::Annotating) {
+        if (m_previewBitmap && ::IsRectEmpty(&m_previewViewport)) {
+            DrawPreview(hdcBack, activeRect);
+        } else if (m_state == State::Selected || m_state == State::Adjusting || m_state == State::Annotating) {
             Gdiplus::Graphics g(hdcBack);
             g.TranslateTransform(
                 static_cast<Gdiplus::REAL>(activeRect.left),
@@ -1167,6 +1306,11 @@ void SelectionWindow::OnPaint(HWND hwnd) {
     // Hide controls while the selection bounds are being dragged.
     if (m_state == State::Selected || m_state == State::Annotating) {
         DrawToolbar(hdcBack);
+    }
+    if (m_previewBitmap && !::IsRectEmpty(&m_previewViewport)) {
+        DrawPreview(hdcBack, m_previewViewport);
+        ::SetDCBrushColor(hdcBack, m_toolbarPalette.border);
+        ::FrameRect(hdcBack, &m_previewViewport, static_cast<HBRUSH>(::GetStockObject(DC_BRUSH)));
     }
 
     // 6. Blit to screen

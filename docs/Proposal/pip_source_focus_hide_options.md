@@ -34,7 +34,7 @@
 使用 `WINEVENT_OUTOFCONTEXT`，不向外部应用注入 DLL；仅有监控且开启功能时注册，最后关闭时撤销。
 回调只投递/合并重新评估消息，UI 线程查询最新前台并执行纯状态转换，避免重入、过时事件和裸对象指针。
 
-不使用 SKIPOWNPROCESS：Nskry 自己成为前台时也需要重新评估/恢复，其菜单保护由状态判断，不能漏掉该切换。
+不使用 SKIPOWNPROCESS：Nscry 自己成为前台时也需要重新评估/恢复，其菜单保护由状态判断，不能漏掉该切换。
 系统空闲没有该功能的轮询定时器；事件少时只做少量句柄比对。注册失败应明确说明并提供受限回退。
 
 依据：[Microsoft SetWinEventHook](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setwineventhook)。

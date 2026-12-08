@@ -49,6 +49,7 @@ public:
     HCURSOR PointerCursor(POINT localPt, int tolerance, bool drawOver = false, bool showToolCursor = true) const;
     void CancelPointer();
     bool ClearSelection();
+    bool DeleteSelected();
     bool HasSelection() const { return m_selected.has_value(); }
 
     struct TextTarget { size_t index; POINT position; std::wstring text; };
@@ -84,9 +85,10 @@ private:
     struct Change {
         size_t index;
         std::unique_ptr<AnnotationShape> alternate;
+        bool changesShapeCount;
     };
     void AddShape(std::unique_ptr<AnnotationShape> shape);
-    void RecordChange(size_t index, std::unique_ptr<AnnotationShape> alternate);
+    void RecordChange(size_t index, std::unique_ptr<AnnotationShape> alternate, bool changesShapeCount = false);
     bool ApplyHistory(std::vector<Change>& from, std::vector<Change>& to);
     struct PointerTarget { size_t shape; int handle; };
     std::optional<PointerTarget> HitPointer(POINT point, int tolerance, bool drawOver) const;

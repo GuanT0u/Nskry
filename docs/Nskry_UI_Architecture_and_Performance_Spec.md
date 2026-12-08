@@ -1,14 +1,14 @@
-# Nskry UI 架构升级与性能优化开发规范
+# Nscry UI 架构升级与性能优化开发规范
 
 > 文档类型：Coding Agent Development Context / Implementation Specification  
 > 状态：产品方向已确认；框架正式采用须通过 PoC 验收  
-> 适用范围：Nskry Core、Settings、PiP/Monitor、Pin、相关插件设置接口  
+> 适用范围：Nscry Core、Settings、PiP/Monitor、Pin、相关插件设置接口
 > 仓库：https://github.com/GuanT0u/Nskry  
 > 日期：2026-11-30
 
 ## 0. Agent 阅读须知
 
-本文整合两轮产品与技术讨论，是在现有 Nskry 项目及原有插件化规划基础上的增量升级，而非重写项目的指令。开始前先阅读仓库现有 `doc/`（或实际文档目录）、构建配置、配置服务、插件 ABI、窗口实现、测试与近期变更，记录当前分支和 commit。本文提及的源码路径、现状与潜在瓶颈来自此前公开仓库分析，可能与当前 HEAD 不完全一致；以实际代码与测量为准，不要把候选优化当成已证实的缺陷。
+本文整合两轮产品与技术讨论，是在现有 Nscry 项目及原有插件化规划基础上的增量升级，而非重写项目的指令。开始前先阅读仓库现有 `doc/`（或实际文档目录）、构建配置、配置服务、插件 ABI、窗口实现、测试与近期变更，记录当前分支和 commit。本文提及的源码路径、现状与潜在瓶颈来自此前公开仓库分析，可能与当前 HEAD 不完全一致；以实际代码与测量为准，不要把候选优化当成已证实的缺陷。
 
 **已确认的方向：** 长期运行 UI 性能优先；低频设置 UI 可在受控的短期资源预算内获得更好的视觉体验；采用 Core + 按需 Settings 双进程隔离方向；WinUI 3 C++/WinRT 仅在验证通过后成为正式设置前端。PoC 仅比较 A（当前 Win32）和 B（WinUI 3 + C++/WinRT），不开发 C#、WPF、Qt、WebView2 或其他框架的对照原型。B 内部允许测试 Segment Heap 开关。
 
@@ -16,7 +16,7 @@
 
 ## 1. 产品理念与 UI 分级
 
-Nskry 的轻量化由架构和资源生命周期保证，而非要求所有 UI 都牺牲视觉质量。遵循：
+Nscry 的轻量化由架构和资源生命周期保证，而非要求所有 UI 都牺牲视觉质量。遵循：
 
 - **Zero Cost When Unused**：未使用功能不得产生非必要持续开销；这里是设计目标，不代表 OS、IPC 或基础管理成本绝对为零。
 - **Performance First for Persistent Features**：长期运行的窗口优先保证低 CPU/GPU/RAM、低延迟与稳定性。
@@ -38,7 +38,7 @@ Nskry 的轻量化由架构和资源生命周期保证，而非要求所有 UI �
 
 ```mermaid
 flowchart TB
-    subgraph Core["Nskry.exe · 常驻 C++ / Win32"]
+    subgraph Core["Nscry.exe · 常驻 C++ / Win32"]
         Tray[Tray / Hotkeys]
         Capture[Capture / PiP / Pin / Annotation]
         Plugins[Plugin Runtime / Operations]
@@ -50,7 +50,7 @@ flowchart TB
         IPC --> Plugins
         Config --> Capture
     end
-    subgraph Settings["Nskry.Settings.exe · 按需启动"]
+    subgraph Settings["Nscry.Settings.exe · 按需启动"]
         UI[WinUI 3 C++/WinRT Candidate]
         VM[Presentation / View Models]
         Client[IPC Client / DTO]
@@ -270,7 +270,7 @@ PoC 必须包含四个代表性页面：General、Appearance、Hotkeys、Plugins
 | 维度 | 初始目标 / 门槛 |
 |---|---|
 | Core 空闲 CPU | 长时间平均接近 0%，相对原版无显著回归；报告采样窗口与 CPU 口径 |
-| Core 空闲 GPU | 无 Nskry 主动持续渲染，不初始化 Settings GPU/Runtime |
+| Core 空闲 GPU | 无 Nscry 主动持续渲染，不初始化 Settings GPU/Runtime |
 | Core 未打开设置时 | Settings 进程不存在、WinUI Runtime 初始化次数 0；Core 无 WinUI/XAML 依赖 |
 | B 首次可交互 | 冷启动 P95 ≤ 1.5 s；热启动 P95 ≤ 800 ms |
 | B 缓存页切换 | P95 ≤ 100 ms；首次创建的页面另外报告 |
@@ -338,7 +338,7 @@ PoC 必须包含四个代表性页面：General、Appearance、Hotkeys、Plugins
 
 ## 12. 参考资料与社区反馈
 
-以下链接用于 Agent 核对技术原理及对应问题当前状态，不能作为 Nskry 实测证据。社区反馈与版本相关，不能从单个项目归纳所有 WinUI 应用的性能。
+以下链接用于 Agent 核对技术原理及对应问题当前状态，不能作为 Nscry 实测证据。社区反馈与版本相关，不能从单个项目归纳所有 WinUI 应用的性能。
 
 - [用户提供的 B 站视频](https://www.bilibili.com/video/BV1ZzhK6ZETk/)：此前无法直接读取评论，关于 EmptyWorkingSet 与 Segment Heap 的说法来自用户转述。
 - [OneMMC NavigationService.cs](https://github.com/LuicdLabs/OneMMC/blob/master/src/OneMMC/Services/NavigationService.cs)：此前公开代码观察到延迟后强制 GC 与工作集裁剪；本项目不采用该生产策略。作者提及 Segment Heap，不代表其正式版本已验证有效。
@@ -352,6 +352,6 @@ PoC 必须包含四个代表性页面：General、Appearance、Hotkeys、Plugins
 
 ## 13. 最终原则与任务完成定义
 
-本次升级的核心成果不是强制采用 WinUI 3，而是使 Nskry 拥有可测量的原生 UI 性能、与框架无关的设置业务边界以及可释放的现代 Settings 前端。用户在未打开设置时不支付该 UI Runtime 的常驻成本；打开时获得可接受资源占用下的高质量视觉与流畅体验；关闭时资源随进程释放。PiP、Pin 和截图路径继续性能优先。
+本次升级的核心成果不是强制采用 WinUI 3，而是使 Nscry 拥有可测量的原生 UI 性能、与框架无关的设置业务边界以及可释放的现代 Settings 前端。用户在未打开设置时不支付该 UI Runtime 的常驻成本；打开时获得可接受资源占用下的高质量视觉与流畅体验；关闭时资源随进程释放。PiP、Pin 和截图路径继续性能优先。
 
 **先建立基线，再优化；先隔离，再迁移；先验证，再正式采用。**

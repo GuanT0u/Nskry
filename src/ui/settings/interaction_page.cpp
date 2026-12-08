@@ -29,6 +29,7 @@ InteractionPage::InteractionPage(HWND parent) {
                                  nullptr, nullptr);
         SendMessageW(c, WM_SETFONT, WPARAM(GetStockObject(DEFAULT_GUI_FONT)), FALSE);
         m_items.push_back({c, x, y, w, h});
+        if (x == 8) m_headings.push_back(c);
         return c;
     };
     auto combo = [&](int id, int y, std::initializer_list<const wchar_t *> values) {
@@ -135,8 +136,21 @@ void InteractionPage::Layout() {
     r.bottom = ::MulDiv(r.bottom, 96, units);
     SCROLLINFO s{sizeof(s), SIF_RANGE | SIF_PAGE | SIF_POS, 0, kContentHeight - 1, UINT(r.bottom), m_scroll};
     SetScrollInfo(m_hwnd, SB_VERT, &s, TRUE);
-    for (auto i : m_items)
-        move(i.hwnd, nullptr, i.x, i.y - m_scroll, i.w, i.h, SWP_NOZORDER | SWP_NOACTIVATE);
+    const int right = (std::max)(180, static_cast<int>(r.right) - 8);
+    const int field = std::min(260, right / 2);
+    for (const auto &item : m_items) {
+        int x = item.x, width = item.w;
+        if (x == 260) {
+            x = field;
+            width = right - x - (item.h == 30 && item.w == 270 ? 42 : 0);
+        } else if (x == 544) {
+            x = right - 34;
+            width = 34;
+        } else {
+            width = (std::min)(width, (width <= 230 ? field - 8 : right) - x);
+        }
+        move(item.hwnd, nullptr, x, item.y - m_scroll, width, item.h, SWP_NOZORDER | SWP_NOACTIVATE);
+    }
 }
 void InteractionPage::Scroll(int pos) {
     RECT r{};
@@ -147,6 +161,24 @@ void InteractionPage::Scroll(int pos) {
     r.bottom = ::MulDiv(r.bottom, 96, units);
     m_scroll = std::clamp(pos, 0, (std::max)(0, kContentHeight - int(r.bottom)));
     Layout();
+}
+
+void InteractionPage::EnsureVisible(HWND control) {
+    const auto item = std::find_if(m_items.begin(), m_items.end(), [control](const Item &entry) {
+        return entry.hwnd == control;
+    });
+    if (item == m_items.end()) return;
+    SCROLLINFO info{sizeof(info), SIF_PAGE};
+    GetScrollInfo(m_hwnd, SB_VERT, &info);
+    // A combo's stored height includes its drop-down, which opens separately.
+    const int bottom = item->y + (std::min)(item->h, 32);
+    const int next = (std::min)(item->y, (std::max)(m_scroll, bottom - static_cast<int>(info.nPage)));
+    if (next != m_scroll) Scroll(next);
+}
+
+void InteractionPage::SetHeadingFont(HFONT font) {
+    for (const auto heading : m_headings)
+        ::SendMessageW(heading, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
 }
 LRESULT CALLBACK InteractionPage::Proc(HWND w, UINT m, WPARAM p, LPARAM l) {
     if (m == WM_NCCREATE)
@@ -271,7 +303,7 @@ LRESULT InteractionPage::Handle(UINT m, WPARAM p, LPARAM l) {
             if (GetOpenFileNameW(&f)) {
                 HCURSOR cursor = LoadCursorFromFileW(path);
                 if (!cursor) {
-                    MessageBoxW(m_hwnd, UiText(L"This cursor could not be loaded.", L"无法加载该光标。"), L"Nskry", MB_ICONERROR);
+                    MessageBoxW(m_hwnd, UiText(L"This cursor could not be loaded.", L"无法加载该光标。"), L"Nscry", MB_ICONERROR);
                     return 0;
                 }
                 DestroyCursor(cursor);

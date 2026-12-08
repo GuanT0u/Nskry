@@ -32,7 +32,7 @@ constexpr size_t kMaxStitchedBytes = 192ull * 1024 * 1024;
 constexpr size_t kMaxWorkingBytes = 512ull * 1024 * 1024;
 
 NskryPluginInfo kInfo{ sizeof(NskryPluginInfo), NSKRY_PLUGIN_API_VERSION,
-    L"Long Screenshot", L"nskry-scroll", L"0.6.2", L"Nskry Team",
+    L"Long Screenshot", L"nskry-scroll", L"0.6.2", L"Nscry Team",
     L"Vertical and horizontal scrolling capture with live preview", nullptr, NSKRY_CAP_TOOLBAR_ACTION, {} };
 
 HINSTANCE ModuleHandle() noexcept {
@@ -92,9 +92,18 @@ HBITMAP MakeBitmap(const Frame& frame, ScrollAxis axis) {
 }
 
 class ScrollCaptureUi {
+    struct CaptureContext {
+        RECT capturedRegion;
+        HWND mainHwnd;
+        HWND sourceHwnd;
+        decltype(NskryHostContext::copyBitmapToClipboard) copyBitmapToClipboard;
+        decltype(NskryHostContext::openBitmapEditor) openBitmapEditor;
+    };
 public:
     ScrollCaptureUi(const NskryHostContext& context, Frame first, bool chinese, NskryUiTheme theme)
-        : m_context(context), m_input(context.capturedRegion), m_stitched(std::move(first)), m_chinese(chinese), m_theme(theme) {}
+        : m_context{context.capturedRegion, context.mainHwnd, context.sourceHwnd,
+                    context.copyBitmapToClipboard, context.openBitmapEditor},
+          m_input(context.capturedRegion), m_stitched(std::move(first)), m_chinese(chinese), m_theme(theme) {}
     ~ScrollCaptureUi() { Cleanup(); }
 
     bool Run() {
@@ -273,8 +282,9 @@ private:
             ::SendMessageW(child, WM_SETFONT, reinterpret_cast<WPARAM>(font), FALSE);
             ::SetWindowPos(child, nullptr, x, y, w, h, SWP_NOACTIVATE | SWP_NOZORDER);
         };
-        move(m_directionLabel, margin, margin, labelWidth, row);
+        move(m_directionLabel, margin, margin, labelWidth - gap, row);
         move(m_direction, comboX, margin + dip(3), startX - comboX - gap, dip(140));
+        ::SendMessageW(m_direction, CB_SETDROPPEDWIDTH, (std::max)(dip(142), startX - comboX - gap), 0);
         move(m_start, startX, margin, startWidth, row);
         move(m_autoLeft, margin, autoRow, half, row);
         move(m_autoButton, margin + half + gap, autoRow, half, row);
@@ -797,7 +807,7 @@ private:
         m_overlay = nullptr;
     }
 
-    NskryHostContext m_context{};
+    CaptureContext m_context;
     ScrollInput m_input;
     Frame m_last, m_probe, m_stitched;
     std::vector<unsigned int> m_previewPixels;
@@ -825,7 +835,7 @@ private:
 
 extern "C" NSKRY_API const NskryPluginInfo* NSKRY_CALL nskry_plugin_info() { return &kInfo; }
 extern "C" NSKRY_API int32_t NSKRY_CALL nskry_plugin_init(const NskryHostContext* context) {
-    return context && context->structSize >= sizeof(NskryHostContext) &&
+    return context && context->structSize >= NSKRY_HOST_CONTEXT_API2_BASE_SIZE &&
         context->apiVersion == NSKRY_PLUGIN_API_VERSION ? 1 : 0;
 }
 extern "C" NSKRY_API void NSKRY_CALL nskry_plugin_shutdown() {}
@@ -878,7 +888,7 @@ extern "C" NSKRY_API void NSKRY_CALL nskry_plugin_execute(const NskryHostContext
     const auto text = [chinese](const wchar_t* en, const wchar_t* zh) { return chinese ? zh : en; };
     const auto title = text(L"Scrolling capture", L"长截图");
     try {
-        if (!context || context->structSize < sizeof(NskryHostContext) ||
+        if (!context || context->structSize < NSKRY_HOST_CONTEXT_API2_BASE_SIZE ||
             context->apiVersion != NSKRY_PLUGIN_API_VERSION || !context->sourceHwnd ||
             !::IsWindow(context->sourceHwnd) || !context->capturedBitmap) {
             ::MessageBoxW(nullptr, text(L"Select a visible scrollable region first.", L"请先框选一个可滚动区域。"), title, MB_ICONWARNING); return;

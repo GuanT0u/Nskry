@@ -323,7 +323,8 @@ bool Parse(std::wstring_view text, Value& value, std::wstring* error) {
     return true;
 }
 
-bool ParseUtf8File(const std::wstring& path, Value& value, std::wstring* error) {
+bool ParseUtf8File(const std::wstring& path, Value& value, std::wstring* error, FileReadError* failure) {
+    if (failure) *failure = FileReadError::Io;
     if (error) error->clear();
     std::ifstream input(path, std::ios::binary);
     if (!input) {
@@ -332,7 +333,12 @@ bool ParseUtf8File(const std::wstring& path, Value& value, std::wstring* error) 
     }
     input.seekg(0, std::ios::end);
     const std::streamoff length = input.tellg();
-    if (length < 0 || static_cast<unsigned long long>(length) > kMaximumFileBytes) {
+    if (length < 0) {
+        SetError(error, L"Unable to determine JSON file length.");
+        return false;
+    }
+    if (static_cast<unsigned long long>(length) > kMaximumFileBytes) {
+        if (failure) *failure = FileReadError::InvalidContent;
         SetError(error, L"JSON file is too large.");
         return false;
     }
@@ -342,6 +348,7 @@ bool ParseUtf8File(const std::wstring& path, Value& value, std::wstring* error) 
         SetError(error, L"Unable to read JSON file.");
         return false;
     }
+    if (failure) *failure = FileReadError::InvalidContent;
     size_t offset = 0;
     if (bytes.size() >= 3 && static_cast<unsigned char>(bytes[0]) == 0xEFu &&
         static_cast<unsigned char>(bytes[1]) == 0xBBu && static_cast<unsigned char>(bytes[2]) == 0xBFu) offset = 3;
@@ -364,7 +371,9 @@ bool ParseUtf8File(const std::wstring& path, Value& value, std::wstring* error) 
             return false;
         }
     }
-    return Parse(text, value, error);
+    if (!Parse(text, value, error)) return false;
+    if (failure) *failure = FileReadError::None;
+    return true;
 }
 
 std::wstring EscapeString(std::wstring_view value) {

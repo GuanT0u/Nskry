@@ -167,6 +167,84 @@ private:
 };
 
 struct SelectionWindowTestAccess {
+    static bool VerifyDeleteAnnotation() {
+        SelectionWindow window([](SelectionAction, SelectionResult) {});
+        window.m_windows.clear();
+        window.OnLButtonDown(30, 40);
+        window.OnLButtonUp(150, 150);
+        auto& engine = window.m_annotationEngine;
+        engine.SetTool(ToolType::Rect);
+        engine.OnMouseDown({10, 10});
+        engine.OnMouseUp({35, 35});
+        engine.OnMouseDown({60, 60});
+        engine.OnMouseUp({85, 85});
+        const auto render = [](AnnotationEngine& marks) {
+            return marks.RenderOverlayRgba(nullptr, 0, 0, 120, 110);
+        };
+        const auto before = render(engine);
+        ::SendMessageW(window.Hwnd(), WM_KEYDOWN, VK_DELETE, 0);
+        if (render(engine) != before) return false;
+
+        window.OnLButtonDown(50, 50);
+        window.OnLButtonUp(50, 50);
+        if (!engine.HasSelection()) return false;
+        ::SendMessageW(window.Hwnd(), WM_KEYDOWN, VK_DELETE, 0);
+        const auto remaining = render(engine);
+        if (engine.HasSelection() || remaining[10 * 120 + 20] != 0 || remaining[60 * 120 + 70] == 0)
+            return false;
+
+        auto copy = engine.Clone();
+        return copy.Undo() && render(copy) == before &&
+               copy.Redo() && render(copy) == remaining &&
+               engine.Undo() && render(engine) == before &&
+               engine.Redo() && render(engine) == remaining;
+    }
+
+    static bool VerifySelectionPreview(bool adjacent = false) {
+        SelectionResult received;
+        SelectionAction finished = SelectionAction::Cancel;
+        SelectionWindow window([&](SelectionAction action, SelectionResult result) {
+            finished = action;
+            received = std::move(result);
+        }, {{L"org.test", L"Translate"}});
+        window.m_windows.clear();
+        window.OnLButtonDown(30, 40);
+        window.OnLButtonUp(150, 140);
+        const HWND original = window.Hwnd();
+        bool supplied = false;
+        window.SetPreviewCallback([&](const SelectionResult &result) {
+            supplied = result.bitmap && result.bitmapWidth == 120 && result.bitmapHeight == 100;
+            return true;
+        });
+        window.FinishWithAction(SelectionAction::Plugin, L"org.test");
+        if (!supplied || !window.PreviewPending() || window.Hwnd() != original) return false;
+        HDC screen = GetDC(nullptr);
+        SelectionResult preview;
+        const int imageWidth = adjacent ? 480 : 120;
+        const int imageHeight = adjacent ? 1400 : 100;
+        preview.bitmap.reset(CreateCompatibleBitmap(screen, imageWidth, imageHeight));
+        ReleaseDC(nullptr, screen);
+        if (!preview.bitmap || !window.CompletePreview(preview.bitmap.get(), adjacent) || window.PreviewPending() ||
+            window.Hwnd() != original || !window.m_previewBitmap) return false;
+        RECT overlap{};
+        if (adjacent) {
+            if (IsRectEmpty(&window.m_previewViewport) ||
+                IntersectRect(&overlap, &window.m_finalRect, &window.m_previewViewport)) return false;
+            window.ScrollPreview(imageHeight, false);
+            if (window.m_previewOffset.y != imageHeight - (window.m_previewViewport.bottom - window.m_previewViewport.top))
+                return false;
+        }
+        const auto translated = window.m_previewBitmap.get();
+        SelectionWindow::ToolbarItem more;
+        more.type = SelectionWindow::ToolbarItemType::More;
+        window.m_overflowItems.clear();
+        window.ActivateToolbarItem(more);
+        if (window.m_previewBitmap.get() != translated) return false;
+        window.FinishWithAction(SelectionAction::Copy);
+        return finished == SelectionAction::Copy && received.bitmap.get() == translated &&
+               received.bitmapWidth == imageWidth && received.bitmapHeight == imageHeight && !IsWindow(original);
+    }
+
     static bool VerifyResultOwnership() {
         static_assert(!std::is_copy_constructible_v<SelectionResult>);
         static_assert(!std::is_copy_assignable_v<SelectionResult>);
@@ -378,8 +456,9 @@ struct SelectionWindowTestAccess {
         bool direct=false;
         {
             SelectionWindow window([&](SelectionAction action,SelectionResult result){
-                direct=action==SelectionAction::Plugin && result.pluginId==L"org.test" && result.bitmapWidth==60 && result.bitmapHeight==60;
-            },{},SelectionAction::Plugin,L"org.test");
+                direct=action==SelectionAction::Plugin && result.pluginId==L"org.test" &&
+                    result.pluginActionId==L"in-place" && result.bitmapWidth==60 && result.bitmapHeight==60;
+            },{},SelectionAction::Plugin,L"org.test",L"in-place");
             window.m_windows.clear();window.OnLButtonDown(30,40);window.OnLButtonUp(90,100);
         }
         if(!direct)return false;
@@ -419,6 +498,17 @@ struct SelectionWindowTestAccess {
         if (window.m_state != SelectionWindow::State::Selected || window.m_targetHwnd ||
             window.m_finalRect.left != 30 || window.m_finalRect.top != 40 ||
             window.m_finalRect.right != 130 || window.m_finalRect.bottom != 140) return false;
+        window.OnLButtonDown(130, 40);
+        window.OnMouseMove(145, 160);
+        window.OnMouseMove(160, 190);
+        const RECT flippedVertically{30, 140, 160, 190};
+        if (!::EqualRect(&window.m_finalRect, &flippedVertically) ||
+            window.m_activeZone != SelectionWindow::HitZone::BottomRight) return false;
+        // Crossing the anchor's x-coordinate at mouse-up still moves the grabbed corner.
+        window.OnLButtonUp(15, 200);
+        const RECT flippedTwice{15, 140, 30, 200};
+        if (!::EqualRect(&window.m_finalRect, &flippedTwice) ||
+            window.m_activeZone != SelectionWindow::HitZone::BottomLeft) return false;
         window.m_state = SelectionWindow::State::Hovering;
         window.OnLButtonDown(130, 140);
         window.OnLButtonUp(30, 40);
@@ -667,6 +757,10 @@ int wmain(int argc, wchar_t** argv) {
     oldLocal.resize(oldLength);
     if(!SetEnvironmentVariableW(L"LOCALAPPDATA", testDirectory.c_str()))return 1;
     // Establish isolation before any UI helper can initialize the settings singleton.
+    ok &= Expect(SelectionWindowTestAccess::VerifySelectionPreview(),
+                 "translation preview keeps the selection and copies the composed bitmap");
+    ok &= Expect(SelectionWindowTestAccess::VerifySelectionPreview(true),
+                 "large companion preview stays outside the selection, scrolls, and copies its full image");
     ok &= Expect(SelectionWindowTestAccess::VerifyResultOwnership(),
                  "selection hands off only the bitmap or editable history needed by the destination");
     ok &= Expect(SelectionWindowTestAccess::VerifyDoubleClickText(),
@@ -763,7 +857,8 @@ int wmain(int argc, wchar_t** argv) {
         ok &= Expect(identical, "Core and plugin icons use identical viewport, weight and color at four DPIs");
     }
     ok &= Expect(SelectionWindowTestAccess::VerifyConnectedGroups(), "toolbar groups touch without a layout gap");
-    ok &= Expect(SelectionWindowTestAccess::Verify(), "desktop drag, reverse drag, release endpoint, empty click and window snap");
+    ok &= Expect(SelectionWindowTestAccess::Verify(), "desktop drag, corner flips, release endpoint, empty click and window snap");
+    ok &= Expect(SelectionWindowTestAccess::VerifyDeleteAnnotation(), "Delete removes only the selected annotation and is undoable");
     ok &= Expect(MonitorControllerTestAccess::Verify(), "event controller focus/menu/override/release/resume/source destruction");
     waitingUpdate.Cancel();waitingUpdate.Shutdown();
     if(std::filesystem::path(SettingsManager::Instance().SettingsPath()).parent_path()!=testDirectory/L"Nskry"/L"config")return 1;
@@ -813,6 +908,15 @@ int wmain(int argc, wchar_t** argv) {
     int networkCalls = 0, pluginSettingsCalls = 0;
     SettingsWindowServices services;
     services.getSettings = [&] { return manager.GetUserSettings(); };
+    services.getShortcuts = [] {
+        auto rows = CoreShortcuts();
+        for (int i = 0; i < 9; ++i) {
+            const auto number = std::to_wstring(i + 1);
+            rows.push_back({L"plugin.test.jump" + number, L"Test shortcut " + number, L"", L"test", L"Test plugin",
+                            input::Kind::Global, false, true});
+        }
+        return rows;
+    };
     services.applySettings = [&](const UserSettings &next, std::wstring &) {
         manager.SetUserSettings(next);
         return true;
@@ -853,11 +957,35 @@ int wmain(int argc, wchar_t** argv) {
     SendMessageW(window, WM_COMMAND, MAKEWPARAM(105, CBN_SELCHANGE), LPARAM(language));
     ok &= Expect(IsWindowEnabled(GetDlgItem(window, 130)), "changing language marks settings dirty");
     SendMessageW(window, WM_COMMAND, 130, LPARAM(GetDlgItem(window, 130)));
-    ok &= Expect(manager.GetUserSettings().language == L"en" && Text(window) == L"Nskry Settings" &&
+    ok &= Expect(manager.GetUserSettings().language == L"en" && Text(window) == L"Nscry Settings" &&
                  manager.GetUserSettings().interaction.defaultShape == DefaultShape::Ellipse &&
                  !IsWindowEnabled(GetDlgItem(window, 130)), "applying saves the default shape and refreshes language");
     tabs = GetDlgItem(window, 100);
     SetWindowPos(window, nullptr, 0, 0, 420, 380, SWP_NOMOVE | SWP_NOZORDER);
+    RECT rail{}, view{}, railClient{}, previous{};
+    GetWindowRect(tabs, &rail);
+    GetWindowRect(viewport(), &view);
+    GetClientRect(tabs, &railClient);
+    bool vertical = rail.right <= view.left;
+    for (int i = 0; i < TabCtrl_GetItemCount(tabs); ++i) {
+        RECT item{};
+        vertical &= TabCtrl_GetItemRect(tabs, i, &item) && item.top >= previous.bottom &&
+                    item.left >= 0 && item.right <= railClient.right && item.bottom <= railClient.bottom &&
+                    item.right - item.left > item.bottom - item.top;
+        previous = item;
+    }
+    ok &= Expect(vertical, "all six navigation items fit in a single column to the left of the content");
+    const LPARAM lastItem = MAKELPARAM((previous.left + previous.right) / 2, (previous.top + previous.bottom) / 2);
+    SendMessageW(tabs, WM_LBUTTONDOWN, MK_LBUTTON, lastItem);
+    SendMessageW(tabs, WM_LBUTTONUP, 0, lastItem);
+    ok &= Expect(TabCtrl_GetCurSel(tabs) == 5 && IsWindowVisible(::FindWindowExW(page(), nullptr, L"NskryInteractionPage", nullptr)),
+                 "clicking the last sidebar item opens input appearance");
+    SendMessageW(tabs, WM_KEYDOWN, VK_UP, 0);
+    ok &= Expect(TabCtrl_GetCurSel(tabs) == 4 && IsWindowVisible(control(140)),
+                 "Up arrow switches to the preceding sidebar page");
+    SendMessageW(tabs, WM_KEYDOWN, VK_HOME, 0);
+    ok &= Expect(TabCtrl_GetCurSel(tabs) == 0 && IsWindowVisible(control(101)),
+                 "Home returns to General from the sidebar");
     RECT headerBefore{}, footerBefore{}, generalBefore{}, headerAfter{}, footerAfter{}, generalAfter{};
     GetWindowRect(tabs, &headerBefore);
     GetWindowRect(GetDlgItem(window, 130), &footerBefore);
@@ -869,7 +997,41 @@ int wmain(int argc, wchar_t** argv) {
     ok &= Expect(EqualRect(&headerBefore, &headerAfter) && EqualRect(&footerBefore, &footerAfter) &&
                  generalAfter.top < generalBefore.top && ::IsChild(viewport(), control(101)),
                  "General settings and shortcuts scroll inside the page, with fixed navigation and Apply");
-    SetWindowPos(window, nullptr, 0, 0, 720, 590, SWP_NOMOVE | SWP_NOZORDER);
+    HWND shortcuts{};
+    do {
+        shortcuts = FindWindowExW(page(), shortcuts, L"NskryInputPage", nullptr);
+    } while (shortcuts && !IsWindowVisible(shortcuts));
+    const HWND firstJump = FindWindowExW(shortcuts, nullptr, L"BUTTON", nullptr);
+    const HWND secondJump = FindWindowExW(shortcuts, firstJump, L"BUTTON", nullptr);
+    const HWND lastJump = FindWindowExW(shortcuts, nullptr, L"BUTTON", L"Shortcut · Test shortcut 9");
+    ok &= Expect(shortcuts && !(GetWindowLongPtrW(shortcuts, GWL_STYLE) & WS_VSCROLL) &&
+                 lastJump && InClient(viewport(), lastJump),
+                 "one General scrollbar reaches all shortcut rows in the narrow window");
+    if (lastJump) {
+        RECT before{}, after{};
+        GetWindowRect(lastJump, &before);
+        MSG wheel{};
+        wheel.hwnd = lastJump;
+        wheel.message = WM_MOUSEWHEEL;
+        wheel.wParam = MAKEWPARAM(0, WHEEL_DELTA);
+        wheel.lParam = MAKELPARAM((before.left + before.right) / 2, (before.top + before.bottom) / 2);
+        const bool handled = settings.HandleInput(wheel);
+        GetWindowRect(lastJump, &after);
+        ok &= Expect(handled && after.top > before.top && InClient(shortcuts, lastJump),
+                     "the wheel over a shortcut moves the whole General page");
+    }
+    SendMessageW(viewport(), WM_VSCROLL, SB_TOP, 0);
+    SetFocus(firstJump);
+    MSG jumpTab{};
+    jumpTab.hwnd = firstJump;
+    jumpTab.message = WM_KEYDOWN;
+    jumpTab.wParam = VK_TAB;
+    ok &= Expect(secondJump && settings.HandleInput(jumpTab) && GetFocus() == secondJump && InClient(viewport(), secondJump),
+                 "Tab exposes the next shortcut using the page scrollbar");
+    SendMessageW(viewport(), WM_VSCROLL, SB_BOTTOM, 0);
+    if (lastJump) SendMessageW(lastJump, BM_CLICK, 0, 0);
+    ok &= Expect(TabCtrl_GetCurSel(tabs) == 1, "the last shortcut still jumps to the Hotkeys page");
+    SetWindowPos(window, nullptr, 0, 0, 864, 640, SWP_NOMOVE | SWP_NOZORDER);
     TabCtrl_SetCurSel(tabs, 4);
     NMHDR effects{tabs, 100, TCN_SELCHANGE}; SendMessageW(window, WM_NOTIFY, 100, reinterpret_cast<LPARAM>(&effects));
     for (int id : {140,141,142,143,144,149,150,151,152,153,154})
@@ -879,11 +1041,36 @@ int wmain(int argc, wchar_t** argv) {
     SCROLLINFO vert{sizeof(vert), SIF_RANGE | SIF_PAGE};
     GetScrollInfo(viewport(), SB_HORZ, &horiz);
     GetScrollInfo(viewport(), SB_VERT, &vert);
-    SendMessageW(viewport(), WM_HSCROLL, SB_RIGHT, 0);
     SendMessageW(viewport(), WM_VSCROLL, SB_BOTTOM, 0);
-    ok &= Expect(horiz.nPage < static_cast<UINT>(horiz.nMax) && vert.nPage < static_cast<UINT>(vert.nMax) &&
-                 InClient(window, GetDlgItem(window, 130)), "narrow settings scroll in both axes and keep Apply in view");
-    SetWindowPos(window, nullptr, 0, 0, 720, 590, SWP_NOMOVE | SWP_NOZORDER);
+    ok &= Expect(horiz.nPage > static_cast<UINT>(horiz.nMax) && vert.nPage < static_cast<UINT>(vert.nMax) &&
+                 InClient(window, GetDlgItem(window, 130)), "narrow effects reflow vertically and keep Apply in view");
+    TabCtrl_SetCurSel(tabs, 5);
+    SendMessageW(window, WM_NOTIFY, 100, reinterpret_cast<LPARAM>(&effects));
+    const auto inputStyle = ::FindWindowExW(page(), nullptr, L"NskryInteractionPage", nullptr);
+    ok &= Expect(InClient(inputStyle, GetDlgItem(inputStyle, 51)),
+                 "shape selector fits within the narrow input appearance layout");
+    SetFocus(GetDlgItem(inputStyle, 34));
+    for (int i = 0; i < 2 && GetFocus() != GetDlgItem(inputStyle, 50); ++i) {
+        MSG tab{};
+        tab.hwnd = GetFocus();
+        tab.message = WM_KEYDOWN;
+        tab.wParam = VK_TAB;
+        settings.HandleInput(tab);
+    }
+    const auto reset = GetDlgItem(inputStyle, 50);
+    if (GetFocus() != reset || !InClient(inputStyle, reset)) {
+        RECT bounds{}, client{};
+        GetWindowRect(reset, &bounds);
+        MapWindowPoints(HWND_DESKTOP, inputStyle, reinterpret_cast<POINT*>(&bounds), 2);
+        GetClientRect(inputStyle, &client);
+        std::cerr << "Input appearance focus=" << GetDlgCtrlID(GetFocus()) << ", reset bounds="
+                  << bounds.left << ',' << bounds.top << ',' << bounds.right << ',' << bounds.bottom
+                  << ", client=" << client.right << 'x' << client.bottom << '\n';
+    }
+    ok &= Expect(GetFocus() == reset && InClient(inputStyle, reset),
+                 "tab navigation scrolls the reset action into view");
+    SetFocus(tabs);
+    SetWindowPos(window, nullptr, 0, 0, 864, 640, SWP_NOMOVE | SWP_NOZORDER);
     SendMessageW(viewport(), WM_HSCROLL, SB_LEFT, 0);
     SendMessageW(viewport(), WM_VSCROLL, SB_TOP, 0);
     TabCtrl_SetCurSel(tabs, 2);

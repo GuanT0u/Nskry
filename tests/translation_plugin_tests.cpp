@@ -1,4 +1,5 @@
 #include "test_ocr_provider.h"
+#include "image_translation.h"
 #include "nskry_actions.h"
 #include "nskry_ui_preferences.h"
 #include "nskry_plugin.h"
@@ -22,18 +23,20 @@ bool Pump(const std::function<bool()> &done, DWORD timeout = 15000) {
     }
     return done();
 }
-HWND OwnWindow() {
+HWND OwnWindow(const wchar_t *className = L"NskryTranslateV1") {
     HWND result{};
+    struct Search { const wchar_t *className; HWND &result; } search{className, result};
     EnumThreadWindows(
         GetCurrentThreadId(),
         [](HWND hwnd, LPARAM output) -> BOOL {
             wchar_t name[80]{};
             GetClassNameW(hwnd, name, 80);
-            if (!wcscmp(name, L"NskryTranslateV1"))
-                *reinterpret_cast<HWND *>(output) = hwnd;
+            auto &target = *reinterpret_cast<Search *>(output);
+            if (!wcscmp(name, target.className))
+                target.result = hwnd;
             return TRUE;
         },
-        LPARAM(&result));
+        LPARAM(&search));
     return result;
 }
 unsigned uploadDialogs{};
@@ -82,6 +85,55 @@ void CALLBACK RejectUpload(HWND, UINT, UINT_PTR, DWORD) {
         },
         0);
 }
+bool VerifyEnglishReflow() {
+    using namespace nskry::translate;
+    HDC screen = GetDC(nullptr);
+    HDC dc = CreateCompatibleDC(screen);
+    HBITMAP original = CreateCompatibleBitmap(screen, 176, 84);
+    ReleaseDC(nullptr, screen);
+    if (!dc || !original) {
+        if (dc) DeleteDC(dc);
+        if (original) DeleteObject(original);
+        return false;
+    }
+    const auto old = SelectObject(dc, original);
+    const RECT image{0, 0, 176, 84};
+    FillRect(dc, &image, static_cast<HBRUSH>(GetStockObject(WHITE_BRUSH)));
+    const RECT graphic{99, 0, 107, 84};
+    SetDCBrushColor(dc, RGB(10, 120, 210));
+    FillRect(dc, &graphic, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
+    SelectObject(dc, old);
+    const std::vector<ImageTextSpan> spans{{{10, 8, 40, 29}, L"保存更改", false},
+                                           {{10, 65, 40, 80}, L"文件", false}};
+    const auto translated = RenderImageTranslation(original, spans, L"Save all pending changes\nFile");
+    AdjacentTranslation readable{480, 12};
+    const std::vector<ImageTextSpan> tight{{{3, 5, 38, 14}, L"保存修改并退出", false}};
+    const auto compact = RenderImageTranslation(original, tight, L"Save every pending change and close the window", readable);
+    BITMAP dimensions{};
+    const bool companion = compact && readable.image &&
+        GetObjectW(readable.image.get(), sizeof(dimensions), &dimensions) &&
+        dimensions.bmWidth == 480 && dimensions.bmHeight >= 46;
+    bool wrapped = false, expanded = false, graphicIntact = bool(translated);
+    if (translated) {
+        SelectObject(dc, translated.get());
+        for (int y = 8; y < 61; ++y) {
+            for (int x = 10; x < 99; ++x) {
+                const auto pixel = GetPixel(dc, x, y);
+                if (pixel != RGB(255, 255, 255)) {
+                    expanded |= x >= 40;
+                    wrapped |= y >= 29;
+                }
+            }
+            for (int x = graphic.left; x < graphic.right; ++x)
+                graphicIntact &= GetPixel(dc, x, y) == RGB(10, 120, 210);
+        }
+        SelectObject(dc, old);
+    }
+    DeleteObject(original);
+    DeleteDC(dc);
+    return wrapped && expanded && graphicIntact && companion;
+}
+
 HBITMAP SyntheticScreenshot() {
     HDC screen = GetDC(nullptr), dc = CreateCompatibleDC(screen);
     HBITMAP bitmap = CreateCompatibleBitmap(screen, 480, 120);
@@ -107,6 +159,10 @@ HBITMAP SyntheticScreenshot() {
     return bitmap;
 }
 bool copiedImage{};
+bool hostedPreviewPending{};
+bool hostedPreviewComplete{};
+std::wstring overlayMessage;
+void NoteOverlay(const wchar_t *message, int) { overlayMessage = message; }
 int32_t CopyTranslatedImage(HBITMAP translated) {
     HBITMAP original = SyntheticScreenshot();
     HDC first = CreateCompatibleDC(nullptr), second = CreateCompatibleDC(nullptr);
@@ -128,7 +184,144 @@ int32_t CopyTranslatedImage(HBITMAP translated) {
     DeleteDC(second);
     return copiedImage;
 }
+
+bool VerifyInPlace(HMODULE dll, NskryShowSettingsV1 settings,
+                   decltype(&nskry_plugin_execute) execute, const wchar_t *models) {
+    const auto direct = reinterpret_cast<NskryExecuteCaptureActionV1>(
+        GetProcAddress(dll, "nskry_plugin_capture_action_v1"));
+    const auto preview = reinterpret_cast<NskryPreviewSelectionV1>(
+        GetProcAddress(dll, "nskry_plugin_preview_selection_v1"));
+    if (!direct || !preview || !OwnWindow()) return false;
+    constexpr wchar_t key[] = L"Software\\Nskry\\Plugins\\nskry-translate";
+    constexpr wchar_t overlayClass[] = L"NskryInPlaceTranslationV1";
+    constexpr int preferenceId = 29;
+    const auto selectProvider = [&](DWORD provider) {
+        return RegSetKeyValueW(HKEY_CURRENT_USER, key, L"PreferredProviderV1", REG_DWORD, &provider,
+                               sizeof(provider)) == ERROR_SUCCESS;
+    };
+    const auto source = CreateWindowExW(WS_EX_TOOLWINDOW, L"STATIC", L"Synthetic foreground app",
+        WS_OVERLAPPEDWINDOW | WS_VISIBLE, 110, 110, 570, 250, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+    if (!source) return false;
+    const auto bringSourceToFront = [&] {
+        ShowWindow(source, SW_SHOW);
+        SetForegroundWindow(source);
+    };
+    SendDlgItemMessageW(OwnWindow(), preferenceId, BM_CLICK, 0, 0);
+    SendMessageW(OwnWindow(), WM_CLOSE, 0, 0);
+    const bool saved = settings(nullptr) && IsDlgButtonChecked(OwnWindow(), preferenceId) == BST_CHECKED;
+    bool ok = saved;
+    SendMessageW(OwnWindow(), WM_CLOSE, 0, 0);
+    bringSourceToFront();
+    NskryHostContext capture{sizeof(capture), NSKRY_PLUGIN_API_VERSION};
+    capture.screenSelection = 1;
+    capture.selectionReturnHwnd = source;
+    capture.mainHwnd = source;
+    capture.showNotification = NoteOverlay;
+    capture.capturedRegion = {150, 160, 630, 280};
+    const auto invoke = [&](bool dedicated) {
+        overlayMessage.clear();
+        capture.capturedBitmap = SyntheticScreenshot();
+        const NskryCaptureActionV1 action{sizeof(action), 1, L"in-place", &capture};
+        bool invoked = capture.capturedBitmap != nullptr;
+        if (invoked && dedicated) invoked = direct(&action) != 0;
+        else if (invoked) execute(&capture);
+        DeleteObject(capture.capturedBitmap);
+        capture.capturedBitmap = nullptr;
+        return invoked;
+    };
+    if (models) {
+        ok = selectProvider(0) &&
+             RegSetKeyValueW(HKEY_CURRENT_USER, key, L"ModelRoot", REG_SZ, models,
+                             DWORD((wcslen(models) + 1) * sizeof(wchar_t))) == ERROR_SUCCESS && ok;
+        hostedPreviewPending = true;
+        hostedPreviewComplete = false;
+        capture.selectionPreviewToken = 7;
+        capture.selectionPreviewOwner = source;
+        capture.isSelectionPreviewCurrent = [](uint64_t token) -> int32_t {
+            return token == 7 && hostedPreviewPending;
+        };
+        capture.completeSelectionPreview = [](uint64_t token, HBITMAP bitmap) -> int32_t {
+            if (token != 7 || !hostedPreviewPending) return 0;
+            hostedPreviewPending = false;
+            hostedPreviewComplete = bitmap && CopyTranslatedImage(bitmap);
+            return !bitmap || hostedPreviewComplete;
+        };
+        capture.capturedBitmap = SyntheticScreenshot();
+        const bool acceptedPreview = preview(&capture) != 0;
+        DeleteObject(capture.capturedBitmap);
+        capture.capturedBitmap = nullptr;
+        const bool hostedResult = acceptedPreview && Pump([&] { return !hostedPreviewPending; }, 18000) &&
+                                  hostedPreviewComplete && !OwnWindow() && !OwnWindow(overlayClass);
+        ok = hostedResult && ok;
+        std::cerr << "Toolbar selection preview composed=" << hostedResult << '\n';
+        for (const bool dedicated : {false, true}) {
+            if (dedicated) {
+                // The shortcut always requests an overlay, even in window mode.
+                const DWORD off{};
+                ok = RegSetKeyValueW(HKEY_CURRENT_USER, key, L"InPlaceScreenTranslationV1", REG_DWORD,
+                                     &off, sizeof(off)) == ERROR_SUCCESS && ok;
+            }
+            const auto foreground = GetForegroundWindow();
+            bool openedViewer = false;
+            const bool shown = invoke(dedicated) && Pump([&] {
+                openedViewer |= OwnWindow() != nullptr;
+                return OwnWindow(overlayClass) != nullptr || !overlayMessage.empty();
+            }, 18000);
+            const auto result = OwnWindow(overlayClass);
+            RECT actual{};
+            const bool aligned = shown && GetWindowRect(result, &actual) && EqualRect(&actual, &capture.capturedRegion);
+            HDC dc = CreateCompatibleDC(nullptr);
+            HBITMAP bitmap = SyntheticScreenshot();
+            const auto previous = SelectObject(dc, bitmap);
+            copiedImage = false;
+            if (result) SendMessageW(result, WM_PRINTCLIENT, WPARAM(dc), PRF_CLIENT);
+            SelectObject(dc, previous);
+            if (result) CopyTranslatedImage(bitmap);
+            DeleteObject(bitmap);
+            DeleteDC(dc);
+            const bool keptFocus = GetForegroundWindow() == foreground;
+            if (result) SendMessageW(result, WM_HOTKEY, 1, MAKELPARAM(0, VK_ESCAPE));
+            const bool restored = !OwnWindow(overlayClass) && GetForegroundWindow() == foreground;
+            const bool passed = aligned && copiedImage && !openedViewer && keptFocus && restored;
+            std::cerr << (dedicated ? "Dedicated" : "Toolbar") << " in-place aligned=" << aligned
+                      << " pixels=" << copiedImage << " viewer=" << openedViewer << " focus=" << restored << '\n';
+            if (!overlayMessage.empty()) std::wcerr << overlayMessage << L'\n';
+            ok = passed && ok;
+            if (auto viewer = OwnWindow()) SendMessageW(viewer, WM_CLOSE, 0, 0);
+        }
+    }
+    ok = selectProvider(3) && settings(nullptr) && ok;
+    const auto viewer = OwnWindow();
+    const auto sourceEdit = GetDlgItem(viewer, 10);
+    const auto resultEdit = GetDlgItem(viewer, 11);
+    SetWindowTextW(sourceEdit, L"Previous source");
+    SetWindowTextW(resultEdit, L"Previous translation");
+    bringSourceToFront();
+    const auto originalDialogs = uploadDialogs;
+    const auto timer = SetTimer(nullptr, 0, 20, RejectUpload);
+    allowPublicUpload = false;
+    const bool invoked = invoke(true);
+    SendMessageW(sourceEdit, EM_SETSEL, 0, -1);
+    SendMessageW(sourceEdit, EM_REPLACESEL, TRUE, reinterpret_cast<LPARAM>(L"Edited during in-place recognition"));
+    const bool staleResultCleared = viewer && resultEdit && GetWindowTextLengthW(resultEdit) == 0;
+    if (viewer) SendMessageW(viewer, WM_CLOSE, 0, 0);
+    bringSourceToFront();
+    const bool uploadRejected = timer && invoked && Pump([&] { return uploadDialogs > originalDialogs; }) &&
+         uploadDialogs == originalDialogs + 1 && !OwnWindow() && !OwnWindow(overlayClass) &&
+         !FindWindowExW(HWND_MESSAGE, nullptr, L"NskryTranslateTaskV1", nullptr);
+    ok = uploadRejected && staleResultCleared && ok;
+    std::cerr << "In-place preference saved=" << saved << " upload rejected=" << uploadRejected
+              << " stale viewer result cleared=" << staleResultCleared << '\n';
+    if (!overlayMessage.empty()) std::wcerr << overlayMessage << L'\n';
+    if (timer) KillTimer(nullptr, timer);
+    DestroyWindow(source);
+    return ok;
+}
 int wmain(int argc, wchar_t **argv) {
+    if (!VerifyEnglishReflow()) {
+        std::cerr << "Chinese to English reflow must use nearby whitespace without painting over graphics\n";
+        return 1;
+    }
     if (argc != 2 && argc != 3 && argc != 4)
         return 2;
     const bool liveFree = argc == 4 && !wcscmp(argv[3], L"--live-free");
@@ -154,6 +347,10 @@ int wmain(int argc, wchar_t **argv) {
         created != REG_CREATED_NEW_KEY || RegOverridePredefKey(HKEY_CURRENT_USER, registry.key))
         return 8;
     registry.active = true;
+    const auto missingModelPath = std::filesystem::temp_directory_path() /
+        std::filesystem::path(registry.path).filename();
+    if (std::filesystem::exists(missingModelPath)) return 8;
+    SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     winrt::init_apartment(winrt::apartment_type::single_threaded);
     HMODULE dll =
         LoadLibraryExW(argv[1], nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
@@ -276,8 +473,7 @@ int wmain(int argc, wchar_t **argv) {
              IsWindowEnabled(GetDlgItem(window, 1)) && !GetWindowTextLengthW(GetDlgItem(window, 11)) && ok;
         SendDlgItemMessageW(window, 20, CB_SETCURSEL, 0, 0);
         checkpoint("upload confirmation canceled without task");
-        // Missing engine/model must fail without an online fallback or stuck task.
-        SetWindowTextW(GetDlgItem(window, 12), L"Z:\\nskry-test-missing-model");
+        SetWindowTextW(GetDlgItem(window, 12), missingModelPath.c_str());
         // Empty/too-long input must not start a task or silently truncate.
         SetWindowTextW(GetDlgItem(window, 10), L"");
         SendMessageW(window, WM_COMMAND, 1, 0);
@@ -286,10 +482,20 @@ int wmain(int argc, wchar_t **argv) {
         SetWindowTextW(GetDlgItem(window, 10), excessive.c_str());
         SendMessageW(window, WM_COMMAND, 1, 0);
         ok = IsWindowEnabled(GetDlgItem(window, 1)) && ok;
+        checkpoint("empty and oversized input rejected");
+        // A local missing model must report its error without an online fallback.
+        const auto missingStarted = GetTickCount64();
+        const auto previousUploads = uploadDialogs;
         SetWindowTextW(GetDlgItem(window, 10), L"Hello");
         SendMessageW(window, WM_COMMAND, 1, 0);
         ok = Pump([&] { return IsWindowEnabled(GetDlgItem(window, 1)); }) &&
-             !GetWindowTextLengthW(GetDlgItem(window, 11)) && ok;
+             GetTickCount64() - missingStarted < 15000 &&
+             !GetWindowTextLengthW(GetDlgItem(window, 11)) && uploadDialogs == previousUploads && ok;
+        if (timedOffline) {
+            wchar_t status[512]{};
+            GetDlgItemTextW(window, 14, status, 512);
+            ok = wcsstr(status, L"Language pack missing or incomplete") && ok;
+        }
         checkpoint("missing engine/model");
         if (argc >= 3) {
             SetWindowTextW(GetDlgItem(window, 12), argv[2]);
@@ -420,7 +626,7 @@ int wmain(int argc, wchar_t **argv) {
     HWND reopened = OwnWindow();
     ok = reopened && ok;
     if (reopened) {
-        SetWindowTextW(GetDlgItem(reopened, 12), argc >= 3 ? argv[2] : L"Z:\\nskry-test-missing-model");
+        SetWindowTextW(GetDlgItem(reopened, 12), argc >= 3 ? argv[2] : missingModelPath.c_str());
         SetWindowTextW(GetDlgItem(reopened, 10), L"Hello");
         SendMessageW(reopened, WM_COMMAND, 1, 0);
     }
@@ -450,7 +656,7 @@ int wmain(int argc, wchar_t **argv) {
              ok;
         checkpoint("online configuration window");
         SendDlgItemMessageW(reopened, 20, CB_SETCURSEL, 0, 0);
-        SetWindowTextW(GetDlgItem(reopened, 12), L"Z:\\nskry-test-missing-model");
+        SetWindowTextW(GetDlgItem(reopened, 12), missingModelPath.c_str());
         SetWindowTextW(GetDlgItem(reopened, 10), L"Hello");
         SendMessageW(reopened, WM_COMMAND, 1, 0);
         DestroyWindow(reopened); // Abrupt owner destruction bypasses WM_CLOSE.
@@ -498,6 +704,8 @@ int wmain(int argc, wchar_t **argv) {
     std::cout << "Delayed-provider owner destruction ms=" << destroyMs
               << ", UI heartbeats during cleanup=" << cleanupHeartbeats << '\n';
     ok = settings(nullptr) && ok; // No stale closing flag or outstanding slot.
+    ok = VerifyInPlace(dll, settings, execute, timedOffline ? argv[2] : nullptr) && ok;
+    checkpoint("in-place entries, pixels, Escape and rejected online upload");
     shutdown();
     FreeLibrary(dll);
     winrt::uninit_apartment();

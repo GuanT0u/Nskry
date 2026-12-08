@@ -107,6 +107,10 @@ bool PluginManifest::LoadFromFile(const std::wstring& path, PluginManifest& mani
                 return false;
             }
             item.GetString(L"label_zh_cn", action.labelZhCn);
+            if (item.Find(L"show_in_toolbar") && !item.GetBool(L"show_in_toolbar", action.showInToolbar)) {
+                SetError(error, L"Capture action visibility must be boolean.");
+                return false;
+            }
             if (action.labelZhCn.size() > 40) action.labelZhCn.clear();
             action.icon = ReadToolbarIcon(item);
             result.captureActions.push_back(std::move(action));
@@ -198,7 +202,12 @@ bool PluginManifest::LoadFromFile(const std::wstring& path, PluginManifest& mani
                !value.GetString(L"scope",scope) || !OptionalString(value,L"default",row.defaultShortcut) ||
                std::find(seen.begin(),seen.end(),local)!=seen.end()) {SetError(error,L"Invalid or duplicate shortcut descriptor.");return false;}
             seen.push_back(local);
-            if(scope==L"capture" && local==L"launch" && result.toolbarAction) row.kind=input::Kind::Global;
+            if (scope == L"capture" && result.toolbarAction && (local == L"launch" ||
+                std::any_of(result.captureActions.begin(), result.captureActions.end(),
+                            [&](const auto &action) { return action.id == local; }))) {
+                row.kind = input::Kind::Global;
+                if (local != L"launch") row.captureAction = local;
+            }
             else if(scope==L"command" && local!=L"launch" && result.commandApi==1) {
                 row.kind=input::Kind::Global;
                 row.pluginCommand=true;
@@ -206,7 +215,7 @@ bool PluginManifest::LoadFromFile(const std::wstring& path, PluginManifest& mani
             else if(scope==L"key")row.kind=input::Kind::Key;
             else if(scope==L"hold")row.kind=input::Kind::Hold;
             else if(scope==L"wheel")row.kind=input::Kind::Wheel;
-            else {SetError(error,L"Unsupported shortcut scope; capture is only for launch toolbar actions.");return false;}
+            else {SetError(error,L"Capture shortcuts must target launch or a declared capture action.");return false;}
             if(const auto* jump=value.Find(L"general_jump")) {
                 if(!jump->AsBool()) {SetError(error,L"general_jump must be boolean.");return false;}
                 row.generalJump=*jump->AsBool();
@@ -254,12 +263,12 @@ bool PluginManifest::IsSafeEntryName(const std::wstring& entry) {
 
 bool PluginManifest::IsCompatibleWithHost(std::wstring* error) const {
     if (architecture != L"x64") { SetError(error, L"Plugin architecture must be x64."); return false; }
-    if (apiVersion != NSKRY_PLUGIN_API_VERSION) { SetError(error, L"Plugin API version is not supported by this Nskry build."); return false; }
+    if (apiVersion != NSKRY_PLUGIN_API_VERSION) { SetError(error, L"Plugin API version is not supported by this Nscry build."); return false; }
     if (!nskryMinVersion.empty() && SemVer::Compare(NSKRY_VERSION, nskryMinVersion) < 0) {
-        SetError(error, L"Plugin requires a newer Nskry version."); return false;
+        SetError(error, L"Plugin requires a newer Nscry version."); return false;
     }
     if (!nskryMaxVersion.empty() && SemVer::Compare(NSKRY_VERSION, nskryMaxVersion) > 0) {
-        SetError(error, L"Plugin does not support this Nskry version."); return false;
+        SetError(error, L"Plugin does not support this Nscry version."); return false;
     }
     return true;
 }

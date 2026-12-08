@@ -7,9 +7,9 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-if (Get-Process Nskry,Nskry.Settings -ErrorAction SilentlyContinue) { throw 'Exit Nskry before measuring.' }
+if (Get-Process Nscry,Nscry.Settings -ErrorAction SilentlyContinue) { throw 'Exit Nscry before measuring.' }
 $exe = (Resolve-Path -LiteralPath $Executable).Path
-$companion = Join-Path (Split-Path $exe) 'settings-poc/Nskry.Settings.exe'
+$companion = Join-Path (Split-Path $exe) 'settings-poc/Nscry.Settings.exe'
 $out = [IO.Path]::GetFullPath($OutputDirectory)
 if (Test-Path -LiteralPath $out) { throw 'Use a new output directory.' }
 Add-Type -Path (Join-Path $PSScriptRoot 'settings_resource_probe.cs')
@@ -121,7 +121,7 @@ try {
                             [uint32]$owner = 0
                             [void][SettingsVisibleProbe]::GetWindowThreadProcessId($foreground, [ref]$owner)
                             if ([SettingsResourceProbe]::Descendants($core.Id, [SettingsResourceProbe]::Snapshot()) |
-                                Where-Object { $_.Pid -eq $owner -and $_.Name -eq 'Nskry.Settings.exe' }) {
+                                Where-Object { $_.Pid -eq $owner -and $_.Name -eq 'Nscry.Settings.exe' }) {
                                 $window = $foreground
                             }
                         }
@@ -129,7 +129,7 @@ try {
                     }
                     if ($window -ne [IntPtr]::Zero) {
                         if ($mode -eq 'WinUI' -and $null -eq $ready -and
-                            [SettingsResourceProbe]::FindWindow($owner, $false, $null, 'Nskry Settings (Preview)') -eq $window) {
+                            [SettingsResourceProbe]::FindWindow($owner, $false, $null, 'Nscry Settings (Preview)') -eq $window) {
                             $ready = $clock.Elapsed.TotalMilliseconds
                         }
                         $signature = [SettingsVisibleProbe]::ClientSignature($window)

@@ -105,7 +105,7 @@ PipWindow::PipWindow(
 
     // --- Create the main window --------------------------------------------
     m_hwnd = ::CreateWindowExW(
-        exStyle, kClassName, UiText(L"Nskry — Picture in picture", L"Nskry — 画中画"),
+        exStyle, kClassName, UiText(L"Nscry — Picture in picture", L"Nscry — 画中画"),
         style,
         useScreenRect ? initialScreenRect.left : CW_USEDEFAULT,
         useScreenRect ? initialScreenRect.top : CW_USEDEFAULT,
@@ -491,7 +491,7 @@ LRESULT PipWindow::HandleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_SETTINGCHANGE:
     case WM_SYSCOLORCHANGE:
         m_palette = GetDesktopPalette();
-        ::SetWindowTextW(hwnd, UiText(L"Nskry — Picture in picture", L"Nskry — 画中画"));
+        ::SetWindowTextW(hwnd, UiText(L"Nscry — Picture in picture", L"Nscry — 画中画"));
         if (m_isEditing && m_hwndToolbar) {
             RECT bounds{}; ::GetClientRect(hwnd, &bounds);
             BuildToolbar(bounds.right, bounds.bottom);
@@ -756,6 +756,10 @@ LRESULT PipWindow::HandleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         if (!m_isEditing && IsFloatingContextKey(wp))
             return ::SendMessageW(hwnd, WM_CONTEXTMENU, reinterpret_cast<WPARAM>(hwnd), -1);
         if (m_isEditing) {
+            if (!m_hTextEdit && IsAnnotationDeleteKey(msg, wp) && m_annotationEngine.DeleteSelected()) {
+                UpdateOverlayFromEngine();
+                return 0;
+            }
             if (m_isDrawing && HandleShapeConstraintKey(m_annotationEngine, UINT(wp), true)) {
                 UpdateOverlayFromEngine();
                 return 0;
@@ -1004,7 +1008,7 @@ void PipWindow::RunImageAction(size_t index) {
     FrameHdcGuard frame = GetLastFrameHdc();
     if (!frame.hbmp) {
         ::MessageBoxW(m_hwnd, UiText(L"Waiting for the first frame. Try again shortly.", L"正在等待首帧，请稍后重试。"),
-                      L"Nskry — Image action", MB_OK | MB_ICONINFORMATION);
+                      L"Nscry — Image action", MB_OK | MB_ICONINFORMATION);
         return;
     }
     // Other callers need the selected frame DC for annotation rendering, but

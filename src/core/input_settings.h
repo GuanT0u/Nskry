@@ -22,6 +22,7 @@ struct ShortcutDefinition {
     input::Kind kind = input::Kind::Key;
     bool official = false, generalJump = false;
     bool pluginCommand = false; // Optional commands v1; not a capture/launch route.
+    std::wstring captureAction; // Empty routes a capture shortcut to primary execute.
 };
 inline const ShortcutDefinition ShapeConstraintShortcut{
     ShapeConstraintId, L"Hold to constrain annotation shapes (Shift, Ctrl or Alt)", L"Shift", {}, {}, input::Kind::Hold};
@@ -56,6 +57,7 @@ inline const wchar_t* ShortcutLabelZh(std::wstring_view id) {
         {ShapeConstraintId, L"按住以绘制标准形状（Shift、Ctrl 或 Alt）"},
         {L"core.editor.zoom", L"编辑器缩放"}, {L"core.editor.pan_x", L"编辑器水平平移"},
         {L"core.editor.pan_y", L"编辑器垂直平移"},
+        {L"plugin.nskry-translate.in-place", L"原位翻译"},
     };
     const auto match = std::find_if(std::begin(labels), std::end(labels),
         [&](const auto& entry) { return entry.first == id; });

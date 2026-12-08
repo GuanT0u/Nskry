@@ -38,7 +38,7 @@ int wmain(int argc, wchar_t **argv) {
     if (!registry.Initialize() ||
         !registry.UpsertInstalled(manifest, dll.parent_path().wstring(), nskry::PluginSource::Local))
         return 5;
-    NskryHostContext context{sizeof(context), 2};
+    NskryHostContext context{NSKRY_HOST_CONTEXT_API2_BASE_SIZE, 2};
     auto &manager = nskry::PluginManager::Instance();
     manager.Initialize(registry, context);
     struct Cleanup {

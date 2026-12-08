@@ -68,7 +68,7 @@ struct SettingsApp : ApplicationT<SettingsApp, Markup::IXamlMetadataProvider> {
         Resources().MergedDictionaries().Append(XamlControlsResources());
         m_window = Window();
         check_hresult(m_window.as<::IWindowNative>()->get_WindowHandle(&m_hwnd));
-        m_window.Title(L"Nskry Settings");
+        m_window.Title(L"Nscry Settings");
         m_window.Closed([weak = get_weak()](const auto&, const auto&) {
             if (const auto self = weak.get()) self->m_closing = true;
         });
@@ -234,7 +234,7 @@ private:
 
     void OnResult(Request request, const Value& result) {
         if (request == Request::Ready) {
-            m_window.Title(L"Nskry Settings (Preview)");
+            m_window.Title(L"Nscry Settings (Preview)");
             LoadPage();
         } else if (request == Request::GetHotkeys) {
             m_pages->SetHotkeys(result, Fields());
@@ -270,7 +270,7 @@ private:
         m_closeAfterApply = false;
         if (request == Request::BeginHotkeyCapture) m_recording->BeginCompleted(false);
         if (error && String(*error, L"code") == L"conflict") {
-            m_status.Text(Tr(L"Settings changed in Nskry. Reload before applying.", L"Nskry 中的设置已变化，请重新读取后再应用。"));
+            m_status.Text(Tr(L"Settings changed in Nscry. Reload before applying.", L"Nscry 中的设置已变化，请重新读取后再应用。"));
             m_reloadAvailable = true;
             Render();
         } else {

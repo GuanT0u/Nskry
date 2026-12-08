@@ -17,11 +17,11 @@ constexpr int IDC_PLUGIN_UNINSTALL = 122, IDC_PLUGIN_INSTALL = 123, IDC_PLUGIN_C
 constexpr int IDC_PLUGIN_DETAILS = 125, IDC_OFFICIAL_PLUGINS = 126, IDC_PLUGIN_POLICY = 127;
 constexpr int IDC_PLUGIN_SETTINGS = 128, IDC_VIEWPORT = 131, IDC_CONTENT = 132;
 constexpr const wchar_t* kThirdPartyPolicy =
-    L"Official plugins are developed by Nskry's maintainer or explicitly adopted/certified developers or teams.\n\n"
+    L"Official plugins are developed by Nscry's maintainer or explicitly adopted/certified developers or teams.\n\n"
     L"Other plugins are independent third-party software. Listing, installation, HTTPS or a hash does not certify their safety. "
-    L"Native DLL plugins run with the same user permissions as Nskry; they are not sandboxed. They may access files, network and captures.\n\n"
+    L"Native DLL plugins run with the same user permissions as Nscry; they are not sandboxed. They may access files, network and captures.\n\n"
     L"Check the publisher, source code, license and privacy policy before installing. The publisher is responsible for its plugin. "
-    L"To the extent permitted by applicable law, Nskry's maintainers provide no warranty for third-party plugins. "
+    L"To the extent permitted by applicable law, Nscry's maintainers provide no warranty for third-party plugins. "
     L"This notice does not waive statutory rights, override GPL rights, or exclude liability that cannot legally be excluded.\n\n"
     L"An 'Official source' label currently records installation provenance, not a cryptographically verified publisher identity.";
 
@@ -51,9 +51,9 @@ void SettingsWindow::Show(HWND owner, std::optional<std::wstring_view> pluginSel
     INITCOMMONCONTROLSEX icc{ sizeof(icc), ICC_TAB_CLASSES | ICC_LISTVIEW_CLASSES | ICC_BAR_CLASSES };
     ::InitCommonControlsEx(&icc);
     const UINT dpi = owner ? ::GetDpiForWindow(owner) : ::GetDpiForSystem();
-    m_hwnd = ::CreateWindowExW(WS_EX_APPWINDOW, L"NskrySettings", UiText(L"Nskry Settings", L"Nskry 设置"),
-        WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, CW_USEDEFAULT, CW_USEDEFAULT, ::MulDiv(744, dpi ? dpi : 96, 96),
-        ::MulDiv(620, dpi ? dpi : 96, 96), owner, nullptr,
+    m_hwnd = ::CreateWindowExW(WS_EX_APPWINDOW, L"NskrySettings", UiText(L"Nscry Settings", L"Nscry 设置"),
+        WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, CW_USEDEFAULT, CW_USEDEFAULT, ::MulDiv(864, dpi ? dpi : 96, 96),
+        ::MulDiv(640, dpi ? dpi : 96, 96), owner, nullptr,
         ::GetModuleHandleW(nullptr), this);
     if (!m_hwnd) return;
     if (pluginSelection) {
@@ -82,7 +82,7 @@ bool SettingsWindow::HandleInput(const MSG &message) {
     if (!next) return false;
     if (::IsChild(m_pageContent, next)) {
         if (m_inputPage) m_inputPage->EnsureVisible(next);
-        if (m_jumpPage) m_jumpPage->EnsureVisible(next);
+        if (m_interactionPage) m_interactionPage->EnsureVisible(next);
         RECT rect{}, client{};
         ::GetWindowRect(next, &rect);
         ::MapWindowPoints(HWND_DESKTOP, m_viewport, reinterpret_cast<POINT*>(&rect), 2);
@@ -110,8 +110,7 @@ bool SettingsWindow::RouteWheel(const MSG &message) {
     const int delta = GET_WHEEL_DELTA_WPARAM(message.wParam);
     if (!horizontal) {
         for (const auto pane : {m_pluginList, m_pluginDetails, m_inputPage ? m_inputPage->Hwnd() : nullptr,
-                                m_interactionPage ? m_interactionPage->Hwnd() : nullptr,
-                                m_jumpPage ? m_jumpPage->Hwnd() : nullptr}) {
+                                m_interactionPage ? m_interactionPage->Hwnd() : nullptr}) {
             if (!pane || !::IsWindowVisible(pane) || (under != pane && !::IsChild(pane, under))) continue;
             SCROLLINFO info{sizeof(info), SIF_ALL};
             if (::GetScrollInfo(pane, SB_VERT, &info) && (delta > 0 ? info.nPos > info.nMin
@@ -186,7 +185,7 @@ LRESULT SettingsWindow::HandleMessage(UINT msg, WPARAM wp, LPARAM lp) {
             const auto i = static_cast<int>(SendMessageW(m_pluginList, LB_GETCURSEL, 0, 0));
             if (i >= 0 && i < static_cast<int>(m_plugins.size()) && m_services.showPluginSettings &&
                 !m_services.showPluginSettings(m_plugins[i].id, m_hwnd))
-                MessageBoxW(m_hwnd, UiText(L"Plugin settings could not be opened.", L"无法打开插件设置。"), L"Nskry", MB_ICONWARNING);
+                MessageBoxW(m_hwnd, UiText(L"Plugin settings could not be opened.", L"无法打开插件设置。"), L"Nscry", MB_ICONWARNING);
             return 0;
         }
         if(m_updateBusy && (LOWORD(wp)==IDC_PLUGIN_TOGGLE || LOWORD(wp)==IDC_PLUGIN_UNINSTALL || LOWORD(wp)==IDC_PLUGIN_INSTALL))return 0;
@@ -234,7 +233,7 @@ LRESULT SettingsWindow::HandleMessage(UINT msg, WPARAM wp, LPARAM lp) {
     case WM_GETMINMAXINFO: {
         const UINT dpi = ::GetDpiForWindow(m_hwnd);
         reinterpret_cast<MINMAXINFO*>(lp)->ptMinTrackSize = {
-            ::MulDiv(360, dpi ? dpi : 96, 96), ::MulDiv(340, dpi ? dpi : 96, 96)};
+            ::MulDiv(420, dpi ? dpi : 96, 96), ::MulDiv(340, dpi ? dpi : 96, 96)};
         return 0;
     }
     case WM_HSCROLL:
@@ -244,7 +243,7 @@ LRESULT SettingsWindow::HandleMessage(UINT msg, WPARAM wp, LPARAM lp) {
     case WM_DROPFILES: {
         const HDROP drop = reinterpret_cast<HDROP>(wp);
         const UINT count = ::DragQueryFileW(drop, 0xFFFFFFFF, nullptr, 0);
-        if (count != 1) ::MessageBoxW(m_hwnd, UiText(L"Drop one .nskryplugin package at a time.", L"每次拖入一个 .nskryplugin 插件包。"), UiText(L"Nskry Settings", L"Nskry 设置"), MB_ICONINFORMATION);
+        if (count != 1) ::MessageBoxW(m_hwnd, UiText(L"Drop one .nskryplugin package at a time.", L"每次拖入一个 .nskryplugin 插件包。"), UiText(L"Nscry Settings", L"Nscry 设置"), MB_ICONINFORMATION);
         else {
             const UINT length = ::DragQueryFileW(drop, 0, nullptr, 0);
             std::vector<wchar_t> path(length + 1);
@@ -255,7 +254,7 @@ LRESULT SettingsWindow::HandleMessage(UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     }
     case WM_CLOSE:
-        if (ConfirmSettingsClose()) Close();
+        RequestClose();
         return 0;
     case WM_DESTROY: m_hwnd = nullptr; if (!m_closed) Close(); return 0;
     }
@@ -291,6 +290,21 @@ LRESULT CALLBACK SettingsWindow::NavigationProc(HWND window, UINT message, WPARA
         self->PaintNavigation(window, reinterpret_cast<HDC>(wp));
         return 0;
     }
+    if (message == WM_KEYDOWN) {
+        const int last = TabCtrl_GetItemCount(window) - 1;
+        if (last >= 0) {
+            int page = TabCtrl_GetCurSel(window);
+            switch (wp) {
+            case VK_UP:   page = (std::max)(0, page - 1); break;
+            case VK_DOWN: page = (std::min)(last, page + 1); break;
+            case VK_HOME: page = 0; break;
+            case VK_END:  page = last; break;
+            default: return ::DefSubclassProc(window, message, wp, lp);
+            }
+            self->SelectPage(page);
+            return 0;
+        }
+    }
     if (message == WM_NCDESTROY) ::RemoveWindowSubclass(window, NavigationProc, id);
     return ::DefSubclassProc(window, message, wp, lp);
 }
@@ -300,24 +314,18 @@ void SettingsWindow::PaintNavigation(HWND window, HDC dc) const {
     ::GetClientRect(window, &bounds);
     ::FillRect(dc, &bounds, Brush(dc, m_palette.window));
     const int count = TabCtrl_GetItemCount(window);
-    RECT row{};
-    {
+    RECT panel{};
+    for (int i = 0; i < count; ++i) {
+        RECT item{};
+        if (TabCtrl_GetItemRect(window, i, &item)) ::UnionRect(&panel, &panel, &item);
+    }
+    if (!::IsRectEmpty(&panel)) {
         Gdiplus::Graphics canvas(dc);
         canvas.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
         const auto radius = ::MulDiv(desktop_style::ToolbarRadius, ::GetDpiForWindow(m_hwnd), 96);
-        const auto paint = [&] {
-            if (!::IsRectEmpty(&row))
-                PaintRoundedPanel(canvas, row, radius, m_palette.panel, m_palette.border);
-        };
-        for (int i = 0; i < count; ++i) {
-            RECT item{};
-            if (!TabCtrl_GetItemRect(window, i, &item)) continue;
-            if (row.top == item.top && !::IsRectEmpty(&row)) row.right = item.right;
-            else { paint(); row = item; }
-        }
-        paint();
+        PaintRoundedPanel(canvas, panel, radius, m_palette.panel, m_palette.border);
     }
-    const int focus = ::GetFocus() == window ? TabCtrl_GetCurFocus(window) : -1;
+    const int focus = ::GetFocus() == window ? TabCtrl_GetCurSel(window) : -1;
     for (int i = 0; i < count; ++i) {
         RECT item{};
         if (TabCtrl_GetItemRect(window, i, &item)) PaintTab(dc, item, i, i == focus);
@@ -346,7 +354,9 @@ void SettingsWindow::PaintTab(HDC dc, RECT bounds, int index, bool focused) cons
     const auto old = font ? ::SelectObject(dc, font) : nullptr;
     ::SetBkMode(dc, TRANSPARENT);
     ::SetTextColor(dc, selected && DesktopHighContrast() ? m_palette.onAccent : m_palette.text);
-    ::DrawTextW(dc, title, -1, &bounds, DT_CENTER | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX);
+    RECT textBounds = bounds;
+    ::InflateRect(&textBounds, -::MulDiv(10, dpi, 96), 0);
+    ::DrawTextW(dc, title, -1, &textBounds, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX);
     if (old) ::SelectObject(dc, old);
     if (focused) {
         ::InflateRect(&bounds, -3, -3);
@@ -355,9 +365,10 @@ void SettingsWindow::PaintTab(HDC dc, RECT bounds, int index, bool focused) cons
 }
 
 void SettingsWindow::CreateControls() {
-    m_tab = ::CreateWindowExW(0, WC_TABCONTROLW, nullptr, WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_CLIPSIBLINGS | TCS_BUTTONS | TCS_FIXEDWIDTH | TCS_MULTILINE,
-        12, 12, 680, 32, m_hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_TAB)), nullptr, nullptr);
-    const wchar_t* tabs[] = { UiText(L"General", L"常规"), UiText(L"Hotkeys", L"快捷键"), UiText(L"Plugins", L"插件"), UiText(L"About", L"关于"), UiText(L"Window effects", L"窗口效果"), UiText(L"Input appearance", L"输入外观") };
+    m_tab = ::CreateWindowExW(0, WC_TABCONTROLW, nullptr, WS_CHILD | WS_VISIBLE | WS_TABSTOP |
+        WS_CLIPSIBLINGS | TCS_FIXEDWIDTH | TCS_MULTILINE | TCS_VERTICAL,
+        0, 0, 1, 1, m_hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_TAB)), nullptr, nullptr);
+    const wchar_t* tabs[] = { UiText(L"General", L"常规"), UiText(L"Hotkeys", L"快捷键"), UiText(L"Plugins", L"插件"), UiText(L"About", L"关于"), UiText(L"Window effects", L"窗口效果"), UiText(L"Input style", L"输入外观") };
     for (const auto* tab : tabs) { TCITEMW item{}; item.mask = TCIF_TEXT; item.pszText = const_cast<wchar_t*>(tab); TabCtrl_InsertItem(m_tab, TabCtrl_GetItemCount(m_tab), &item); }
     ::SetWindowSubclass(m_tab, NavigationProc, 1, reinterpret_cast<DWORD_PTR>(this));
     const auto page = [&](HWND parent, int id, DWORD flags) {
@@ -379,7 +390,7 @@ void SettingsWindow::CreateControls() {
         labelAt(UiText(L"Frequently used shortcuts", L"常用快捷键"), 32, 235, 630)
     };
     m_generalDecor.insert(m_generalDecor.end(), m_generalHeadings.begin(), m_generalHeadings.begin() + 2);
-    m_runAtStartup = control(BS_AUTOCHECKBOX, UiText(L"Start Nskry when I sign in", L"登录 Windows 时启动 Nskry"), IDC_RUN, 48, 103, 292, 28);
+    m_runAtStartup = control(BS_AUTOCHECKBOX, UiText(L"Start Nscry when I sign in", L"登录 Windows 时启动 Nscry"), IDC_RUN, 48, 103, 292, 28);
     m_notifications = control(BS_AUTOCHECKBOX, UiText(L"Show notifications", L"显示通知"), IDC_NOTIFY, 48, 139, 292, 28);
     m_hideMonitor = control(BS_AUTOCHECKBOX | BS_MULTILINE, UiText(L"Hide picture in picture when its source has focus", L"来源窗口聚焦时自动隐藏画中画"),
                            104, 48, 175, 292, 32);
@@ -419,8 +430,8 @@ void SettingsWindow::CreateControls() {
     m_thirdPartyPolicy = control(BS_PUSHBUTTON, UiText(L"Third-party plugin policy...", L"第三方插件政策…"), IDC_PLUGIN_POLICY, 255, 420, 220, 28);
     m_pluginSettings = control(BS_PUSHBUTTON, UiText(L"Plugin settings...", L"插件设置…"), IDC_PLUGIN_SETTINGS, 488, 420, 174, 28);
     m_aboutText = ::CreateWindowExW(0, L"STATIC", UiText(
-        L"Nskry\n\nLightweight Windows capture and picture in picture.\n\nVersion " NSKRY_VERSION L"\nPlugin API version 2",
-        L"Nskry\n\n轻量 Windows 截图与画中画工具。\n\n版本 " NSKRY_VERSION L"\n插件 API 版本 2"), WS_CHILD | SS_LEFT,
+        L"Nscry\n\nLightweight Windows capture and picture in picture.\n\nVersion " NSKRY_VERSION L"\nPlugin API version 2",
+        L"Nscry\n\n轻量 Windows 截图与画中画工具。\n\n版本 " NSKRY_VERSION L"\n插件 API 版本 2"), WS_CHILD | SS_LEFT,
         52, 72, 520, 180, m_pageContent, nullptr, nullptr, nullptr);
     m_footer = ::CreateWindowExW(0, L"STATIC", L"", WS_CHILD | SS_LEFT, 0, 0, 0, 0,
         m_hwnd, nullptr, nullptr, nullptr);
@@ -428,49 +439,40 @@ void SettingsWindow::CreateControls() {
         0, 0, 0, 0, m_hwnd, nullptr, nullptr, nullptr);
     m_apply = ::CreateWindowExW(0, L"BUTTON", UiText(L"Apply", L"应用"), WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON,
         0, 0, 0, 0, m_hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_APPLY)), nullptr, nullptr);
-    auto visual = [&](const wchar_t* type, const wchar_t* text, DWORD style, int id, int x, int y, int w, int h) {
-        HWND item = ::CreateWindowExW(0, type, text, WS_CHILD | style, x, y, w, h, m_pageContent,
+    m_effectPlacements.clear();
+    auto visual = [&](EffectRole role, const wchar_t* type, const wchar_t* text, DWORD style, int id, int y) {
+        HWND item = ::CreateWindowExW(0, type, text, WS_CHILD | style | (id ? WS_TABSTOP : 0), 0, 0, 0, 0, m_pageContent,
             reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), nullptr, nullptr);
+        m_effectPlacements.push_back({item, role, y});
         m_visualControls.push_back(item); return item;
     };
     auto preset = [&](int id, int y) {
-        HWND combo = visual(WC_COMBOBOXW, L"", CBS_DROPDOWNLIST, id, 340, y, 230, 140);
+        HWND combo = visual(EffectRole::Choice, WC_COMBOBOXW, L"", CBS_DROPDOWNLIST, id, y);
         for (const auto* text : {UiText(L"Win11 style", L"Windows 11 风格"), UiText(L"macOS style (approx.)", L"近似 macOS 风格"), UiText(L"Custom", L"自定义")})
             ::SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(text));
         return combo;
     };
-    m_shadowEnabled = visual(L"BUTTON", UiText(L"Shadow", L"阴影"), BS_AUTOCHECKBOX, 140, 50, 64, 200, 24);
-    m_shadowPreset = preset(141, 62);
-    m_cornersEnabled = visual(L"BUTTON", UiText(L"Rounded corners", L"圆角"), BS_AUTOCHECKBOX, 142, 50, 251, 250, 24);
-    m_cornerPreset = preset(143, 249);
-    m_cornerMode = visual(WC_COMBOBOXW, L"", CBS_DROPDOWNLIST, 144, 340, 285, 230, 140);
+    m_shadowEnabled = visual(EffectRole::Toggle, L"BUTTON", UiText(L"Shadow", L"阴影"), BS_AUTOCHECKBOX, 140, 16);
+    m_shadowPreset = preset(141, 14);
+    m_cornersEnabled = visual(EffectRole::Toggle, L"BUTTON", UiText(L"Rounded corners", L"圆角"), BS_AUTOCHECKBOX, 142, 203);
+    m_cornerPreset = preset(143, 201);
+    m_cornerMode = visual(EffectRole::Choice, WC_COMBOBOXW, L"", CBS_DROPDOWNLIST, 144, 237);
     for (const auto* text : {UiText(L"Win11 system preference", L"Windows 11 系统设置"), UiText(L"Fixed radius (DIP)", L"固定半径（DIP）"), UiText(L"Percentage of short edge", L"短边比例")})
         ::SendMessageW(m_cornerMode, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(text));
-    visual(L"STATIC", UiText(L"Corner size rule:", L"圆角尺寸规则"), 0, 0, 50, 289, 240, 24);
+    visual(EffectRole::Label, L"STATIC", UiText(L"Corner size rule:", L"圆角尺寸规则"), 0, 0, 241);
     const wchar_t* labels[] = {UiText(L"Opacity (%)", L"不透明度（%）"), UiText(L"Blur sigma (DIP)", L"模糊强度（DIP）"), UiText(L"Range (DIP)", L"范围（DIP）"), UiText(L"Offset Y (DIP)", L"纵向偏移（DIP）"), UiText(L"Radius (DIP; system ref.)", L"半径（DIP，系统参考值）"), UiText(L"Short-edge percentage", L"短边比例")};
     const int maximum[] = {50, 8, 24, 6, 24, 15};
     for (int i = 0; i < 6; ++i) {
-        const int y = i < 4 ? 100 + i * 35 : 324 + (i - 4) * 35;
-        visual(L"STATIC", labels[i], 0, 0, 50, y + 4, 200, 24);
-        m_visualSliders[i] = visual(TRACKBAR_CLASSW, L"", TBS_HORZ | TBS_NOTICKS, 149 + i, 255, y, 285, 30);
+        const int y = i < 4 ? 52 + i * 35 : 276 + (i - 4) * 35;
+        visual(EffectRole::Label, L"STATIC", labels[i], 0, 0, y + 4);
+        m_visualSliders[i] = visual(EffectRole::Slider, TRACKBAR_CLASSW, L"", TBS_HORZ | TBS_NOTICKS, 149 + i, y);
         ::SendMessageW(m_visualSliders[i], TBM_SETRANGE, TRUE, MAKELPARAM(0, maximum[i]));
-        m_visualValues[i] = visual(L"STATIC", L"", 0, 0, 556, y + 4, 60, 24);
+        m_visualValues[i] = visual(EffectRole::Value, L"STATIC", L"", 0, 0, y + 4);
     }
-    visual(L"STATIC", UiText(
+    visual(EffectRole::Help, L"STATIC", UiText(
            L"Effects apply to the window appearance. Copy, Save and OCR use the original image.\nSelect Apply to update existing and future windows.",
            L"窗口效果仅用于显示。复制、保存和文字识别使用原图。\n选择「应用」以更新现有及之后打开的窗口。"),
-           0, 0, 50, 404, 600, 62);
-    m_controlBounds.clear();
-    for (const auto child : m_visualControls) {
-        RECT bounds{};
-        wchar_t cls[32]{};
-        ::GetClassNameW(child, cls, ARRAYSIZE(cls));
-        if (_wcsicmp(cls, WC_COMBOBOXW) ||
-            !::SendMessageW(child, CB_GETDROPPEDCONTROLRECT, 0, reinterpret_cast<LPARAM>(&bounds)))
-            ::GetWindowRect(child, &bounds);
-        ::MapWindowPoints(HWND_DESKTOP, m_pageContent, reinterpret_cast<POINT*>(&bounds), 2);
-        m_controlBounds.push_back({child, bounds});
-    }
+           0, 0, 364);
     SelectPage(0);
     ApplyUiFont();
     LayoutControls();
@@ -515,6 +517,7 @@ void SettingsWindow::ApplyUiFont() {
     metrics.lfMessageFont.lfWeight = FW_SEMIBOLD;
     metrics.lfMessageFont.lfHeight = (std::min<LONG>)(metrics.lfMessageFont.lfHeight, -::MulDiv(16, dpi ? dpi : 96, 96));
     HFONT heading = ::CreateFontIndirectW(&metrics.lfMessageFont);
+    if (m_interactionPage) m_interactionPage->SetHeadingFont(heading ? heading : font);
     for (const auto &headings : {&m_generalHeadings, &m_pluginHeadings})
         for (const auto child : *headings)
             ::SendMessageW(child, WM_SETFONT, reinterpret_cast<WPARAM>(heading ? heading : font), TRUE);
@@ -554,24 +557,26 @@ void SettingsWindow::LayoutControls() {
     const auto scale = [dpi](int n) { return ::MulDiv(n, dpi ? dpi : 96, 96); };
     const auto logical = [dpi](int n) { return ::MulDiv(n, 96, dpi ? dpi : 96); };
     const int viewWidth = logical(client.right), viewHeight = logical(client.bottom);
-    const int columns = viewWidth >= 670 ? 6 : 3;
-    const int header = columns == 6 ? 52 : 86;
+    constexpr int top = 8, railLeft = 8, railGap = 8, rowHeight = 38;
+    const int railWidth = std::clamp(viewWidth - 320, 112, 156);
+    const int paneLeft = railLeft + railWidth + railGap;
     const int footer = (::GetWindowLongPtrW(m_footer, GWL_STYLE) & WS_VISIBLE) ? 52 : 0;
     const auto move = [&](HWND control, int x, int y, int width, int height) {
         if (control) ::SetWindowPos(control, nullptr, scale(x), scale(y), scale((std::max)(1, width)),
                                     scale((std::max)(1, height)), SWP_NOZORDER | SWP_NOACTIVATE);
     };
-    move(m_tab, 12, 8, viewWidth - 24, header - 8);
-    TabCtrl_SetItemSize(m_tab, scale((std::max)(1, (viewWidth - 34) / columns)), scale(32));
-    move(m_viewport, 0, header, viewWidth, viewHeight - header - footer);
-    move(m_footer, 0, viewHeight - 52, viewWidth, 52);
-    move(m_dirty, 16, viewHeight - 42, viewWidth - 150, 32);
+    // The native vertical tab control takes the along-column dimension first.
+    TabCtrl_SetItemSize(m_tab, scale(rowHeight), scale(railWidth - 8));
+    move(m_tab, railLeft, top, railWidth, viewHeight - 2 * top);
+    move(m_viewport, paneLeft, top, viewWidth - paneLeft, viewHeight - top - footer);
+    move(m_footer, paneLeft, viewHeight - 52, viewWidth - paneLeft, 52);
+    move(m_dirty, paneLeft + 16, viewHeight - 42, viewWidth - paneLeft - 150, 32);
     move(m_apply, viewWidth - 120, viewHeight - 42, 104, 32);
 
-    ::ShowScrollBar(m_viewport, SB_HORZ, (m_page == 4 || m_page == 5) && viewWidth < 664);
+    ::ShowScrollBar(m_viewport, SB_HORZ, FALSE);
     RECT viewport{};
     ::GetClientRect(m_viewport, &viewport);
-    const int width = (std::max)((m_page == 4 || m_page == 5) ? 644 : 252, logical(viewport.right));
+    const int width = (std::max)(252, logical(viewport.right));
     const int availableHeight = logical(viewport.bottom);
     const int left = 16, right = width - 16, content = right - left;
     int bottom = 0;
@@ -595,7 +600,7 @@ void SettingsWindow::LayoutControls() {
         move(m_language, controlsX, appearanceY + 90, right - controlsX - 14, 160);
         const int section = appearanceY + 177;
         move(m_generalHeadings[2], left, section, content, 28);
-        const int shortcutsHeight = std::clamp(m_jumpPage->ContentHeight() + 2, 136, 304);
+        const int shortcutsHeight = m_jumpPage->ContentHeight();
         move(m_jumpPage->Hwnd(), left, section + 32, content, shortcutsHeight);
         bottom = section + 32 + shortcutsHeight;
     } else if (m_page == 1) {
@@ -608,7 +613,7 @@ void SettingsWindow::LayoutControls() {
         const bool wide = content >= 570;
         const int listWidth = wide ? content / 3 : content;
         const int detailsX = wide ? left + listWidth + 12 : left;
-        const int detailsY = wide ? 44 : 228;
+        const int detailsY = wide ? 44 : 178;
         const int detailsHeight = wide ? (std::max)(160, availableHeight - 174) : 192;
         move(m_pluginHeadings[0], left, 14, listWidth, 26);
         move(m_pluginList, left, 44, listWidth, wide ? detailsHeight : 96);
@@ -621,23 +626,31 @@ void SettingsWindow::LayoutControls() {
         int y = detailsY + detailsHeight + 12;
         for (int i = 0; i < 4; ++i)
             move(actions[i], left + (i % columns) * (actionWidth + 8),
-                 !wide && i < 2 ? 152 : y, actionWidth, 32);
-        y += 44;
+                 y + (i / columns) * 40, actionWidth, 32);
+        y += 4 / columns * 40 + 8;
         const int manageColumns = wide ? 3 : 1;
         const int manageWidth = (content - 8 * (manageColumns - 1)) / manageColumns;
         for (int i = 0; i < 3; ++i)
             move(management[i], left + (i % manageColumns) * (manageWidth + 8),
                  y + (i / manageColumns) * 40, manageWidth, 32);
-        bottom = y + (3 / manageColumns) * 40;
+        bottom = y + (2 / manageColumns) * 40 + 32;
     } else if (m_page == 3) {
         move(m_aboutText, left, 16, content, 170);
         bottom = 186;
     } else if (m_page == 4) {
-        for (const auto &entry : m_controlBounds) {
-            const auto &bounds = entry.second;
-            move(entry.first, bounds.left - 20, bounds.top - 42, bounds.right - bounds.left, bounds.bottom - bounds.top);
+        const bool compact = content < 560;
+        const int fieldX = left + (compact ? content / 2 : 240);
+        for (const auto &[control, role, y] : m_effectPlacements) {
+            switch (role) {
+            case EffectRole::Choice: move(control, fieldX, y, right - fieldX, 140); break;
+            case EffectRole::Slider: move(control, fieldX, y, right - fieldX - 40, 30); break;
+            case EffectRole::Value: move(control, right - 32, y, 32, 26); break;
+            case EffectRole::Help: move(control, left, y, content, compact ? 100 : 62); break;
+            case EffectRole::Toggle: move(control, left, y, fieldX - left - 8, 28); break;
+            case EffectRole::Label: move(control, left, y, fieldX - left - 8, 34); break;
+            }
         }
-        bottom = 428;
+        bottom = compact ? 464 : 426;
     } else {
         bottom = (std::max)(240, availableHeight - 16);
         move(m_interactionPage->Hwnd(), left, 12, content, bottom - 12);
@@ -680,7 +693,6 @@ void SettingsWindow::RefreshFromServices() {
     ::SendMessageW(m_notifications, BM_SETCHECK, settings.notifications ? BST_CHECKED : BST_UNCHECKED, 0);
     ::SendMessageW(m_hideMonitor, BM_SETCHECK, settings.hideMonitorOnSourceFocus ? BST_CHECKED : BST_UNCHECKED, 0);
     if(m_inputPage)m_inputPage->Load(settings);
-    if(m_jumpPage)m_jumpPage->Load(settings);
     if(m_interactionPage)m_interactionPage->Load(settings.interaction);
     const int selection = settings.theme == L"light" ? 1 : settings.theme == L"dark" ? 2 : 0; ::SendMessageW(m_theme, CB_SETCURSEL, selection, 0);
     ::SendMessageW(m_language, CB_SETCURSEL, settings.language == L"zh-CN" ? 1 : settings.language == L"en" ? 2 : 0, 0);
@@ -728,7 +740,7 @@ void SettingsWindow::RefreshPluginDetails() {
         L"\r\n" + UiText(L"Source  ", L"来源  ") + source +
         L"\r\n" + UiText(L"State  ", L"状态  ") + plugin.status +
         L"\r\n" + UiText(L"Load policy  ", L"加载方式  ") + plugin.loadPolicy +
-        L"\r\n" + UiText(L"Compatible Nskry versions  ", L"兼容的 Nskry 版本  ") +
+        L"\r\n" + UiText(L"Compatible Nscry versions  ", L"兼容的 Nscry 版本  ") +
         (plugin.minVersion.empty() ? UiText(L"unspecified", L"未指定") : plugin.minVersion) +
         L" — " + (plugin.maxVersion.empty() ? UiText(L"no maximum", L"无上限") : plugin.maxVersion) +
         L"\r\n\r\n" + UiText(L"Homepage  ", L"主页  ") + plugin.homepage +
@@ -788,20 +800,20 @@ bool SettingsWindow::ApplySettings() {
     const auto before = m_services.getSettings();
     std::wstring error;
     if (!m_services.applySettings(settings, error)) {
-        ::MessageBoxW(m_hwnd, error.c_str(), UiText(L"Nskry Settings", L"Nskry 设置"), MB_ICONERROR);
+        ::MessageBoxW(m_hwnd, error.c_str(), UiText(L"Nscry Settings", L"Nscry 设置"), MB_ICONERROR);
         return false;
     }
     if (before.language != settings.language) {
         const int page = m_page;
         m_hasDraft = false;
-        m_controlBounds.clear();
+        m_effectPlacements.clear();
         m_inputPage.reset(); m_jumpPage.reset(); m_interactionPage.reset();
         while (HWND child = ::GetWindow(m_hwnd, GW_CHILD)) ::DestroyWindow(child);
         m_tab = m_apply = m_viewport = m_pageContent = nullptr;
         m_generalDecor.clear(); m_hotkeyDecor.clear(); m_visualControls.clear();
         m_generalHeadings.clear(); m_pluginHeadings.clear();
         m_scrollX = m_scrollY = 0;
-        ::SetWindowTextW(m_hwnd, UiText(L"Nskry Settings", L"Nskry 设置"));
+        ::SetWindowTextW(m_hwnd, UiText(L"Nscry Settings", L"Nscry 设置"));
         CreateControls();
         SelectPage(page);
         ::SetFocus(m_apply);
@@ -811,7 +823,7 @@ bool SettingsWindow::ApplySettings() {
     ApplyUiFont();
     ::RedrawWindow(m_hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
     if (!error.empty())
-        ::MessageBoxW(m_hwnd, error.c_str(), UiText(L"Nskry Settings", L"Nskry 设置"), MB_ICONWARNING);
+        ::MessageBoxW(m_hwnd, error.c_str(), UiText(L"Nscry Settings", L"Nscry 设置"), MB_ICONWARNING);
     return true;
 }
 
@@ -858,15 +870,15 @@ void SettingsWindow::ToggleSelectedPlugin() {
     const int i = static_cast<int>(::SendMessageW(m_pluginList, LB_GETCURSEL, 0, 0));
     if (i < 0 || i >= static_cast<int>(m_plugins.size()) || !m_services.setPluginEnabled) return;
     if (!m_services.setPluginEnabled(m_plugins[i].id, !m_plugins[i].enabled))
-        ::MessageBoxW(m_hwnd, UiText(L"Could not save plugin enablement. The previous state is retained.", L"无法保存插件启用状态，已保留原设置。"), UiText(L"Nskry Settings", L"Nskry 设置"), MB_OK | MB_ICONERROR);
+        ::MessageBoxW(m_hwnd, UiText(L"Could not save plugin enablement. The previous state is retained.", L"无法保存插件启用状态，已保留原设置。"), UiText(L"Nscry Settings", L"Nscry 设置"), MB_OK | MB_ICONERROR);
     RefreshPluginList();
 }
-void SettingsWindow::UninstallSelectedPlugin() { const int i = static_cast<int>(::SendMessageW(m_pluginList, LB_GETCURSEL, 0, 0)); if (i < 0 || i >= static_cast<int>(m_plugins.size()) || !m_services.uninstallPlugin) return; if (::MessageBoxW(m_hwnd, UiText(L"Remove this plugin when Nskry restarts?", L"在 Nskry 重启时卸载此插件？"), UiText(L"Nskry Settings", L"Nskry 设置"), MB_YESNO | MB_ICONWARNING) == IDYES) { std::wstring error; if (!m_services.uninstallPlugin(m_plugins[i].id, error)) ::MessageBoxW(m_hwnd, error.c_str(), UiText(L"Nskry Settings", L"Nskry 设置"), MB_ICONERROR); RefreshPluginList(); } }
+void SettingsWindow::UninstallSelectedPlugin() { const int i = static_cast<int>(::SendMessageW(m_pluginList, LB_GETCURSEL, 0, 0)); if (i < 0 || i >= static_cast<int>(m_plugins.size()) || !m_services.uninstallPlugin) return; if (::MessageBoxW(m_hwnd, UiText(L"Remove this plugin when Nscry restarts?", L"在 Nscry 重启时卸载此插件？"), UiText(L"Nscry Settings", L"Nscry 设置"), MB_YESNO | MB_ICONWARNING) == IDYES) { std::wstring error; if (!m_services.uninstallPlugin(m_plugins[i].id, error)) ::MessageBoxW(m_hwnd, error.c_str(), UiText(L"Nscry Settings", L"Nscry 设置"), MB_ICONERROR); RefreshPluginList(); } }
 
 void SettingsWindow::BrowseAndInstallPlugin() {
     std::vector<wchar_t> path(32768);
     OPENFILENAMEW dialog{}; dialog.lStructSize = sizeof(dialog); dialog.hwndOwner = m_hwnd;
-    dialog.lpstrFilter = L"Nskry plugin packages (*.nskryplugin)\0*.nskryplugin\0All files (*.*)\0*.*\0";
+    dialog.lpstrFilter = L"Nscry plugin packages (*.nskryplugin)\0*.nskryplugin\0All files (*.*)\0*.*\0";
     dialog.lpstrFile = path.data(); dialog.nMaxFile = static_cast<DWORD>(path.size());
     dialog.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY;
     if (::GetOpenFileNameW(&dialog)) InstallThirdPartyPackage(path.data());
@@ -877,7 +889,7 @@ void SettingsWindow::InstallThirdPartyPackage(const std::wstring& packagePath) {
     constexpr std::wstring_view extension = L".nskryplugin";
     if (packagePath.size() < extension.size() ||
         _wcsicmp(packagePath.c_str() + packagePath.size() - extension.size(), extension.data()) != 0) {
-        ::MessageBoxW(m_hwnd, UiText(L"Choose a .nskryplugin package.", L"请选择 .nskryplugin 插件包。"), UiText(L"Nskry Settings", L"Nskry 设置"), MB_ICONERROR);
+        ::MessageBoxW(m_hwnd, UiText(L"Choose a .nskryplugin package.", L"请选择 .nskryplugin 插件包。"), UiText(L"Nscry Settings", L"Nscry 设置"), MB_ICONERROR);
         return;
     }
     if (!m_services.inspectPluginPackage || !m_services.installThirdPartyPlugin) return;
@@ -893,7 +905,7 @@ void SettingsWindow::InstallThirdPartyPackage(const std::wstring& packagePath) {
         L"\nSource: " + source + L"\nVersion: " + manifest.version +
         L"\nDescription: " + manifest.description +
         L"\nLoad policy: " + (manifest.loadPolicy == PluginLoadPolicy::Startup ?
-            L"STARTUP - can run whenever Nskry starts" : L"On demand") +
+            L"STARTUP - can run whenever Nscry starts" : L"On demand") +
         L"\n\n" + kThirdPartyPolicy + L"\n\nInstall '" + manifest.name + L"'?";
     if (::MessageBoxW(m_hwnd, warning.c_str(), UiText(L"Install third-party plugin?", L"安装这个第三方插件？"), MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) != IDYES) return;
     const PluginPackageResult result = m_services.installThirdPartyPlugin(packagePath);
@@ -905,11 +917,18 @@ void SettingsWindow::InstallThirdPartyPackage(const std::wstring& packagePath) {
     OfferPluginRestart(result.restartRequired);
 }
 
+bool SettingsWindow::RequestClose() {
+    if (m_closed) return true;
+    if (!ConfirmSettingsClose()) return false;
+    Close();
+    return true;
+}
+
 bool SettingsWindow::ConfirmSettingsClose() {
     if (!m_services.getSettings || ReadSettingsDraft() == m_appliedDraft) return true;
     const int choice = ::MessageBoxW(m_hwnd,
         UiText(L"Apply your changes before closing Settings?", L"关闭设置前要应用更改吗？"),
-        UiText(L"Nskry Settings", L"Nskry 设置"), MB_YESNOCANCEL | MB_ICONQUESTION | MB_DEFBUTTON3);
+        UiText(L"Nscry Settings", L"Nscry 设置"), MB_YESNOCANCEL | MB_ICONQUESTION | MB_DEFBUTTON3);
     return choice == IDNO || (choice == IDYES && ApplySettings());
 }
 
@@ -917,10 +936,10 @@ namespace {
 INT_PTR CALLBACK PluginRestartDialog(HWND dialog, UINT message, WPARAM wp, LPARAM param) {
     if (message == WM_INITDIALOG) {
         const bool staged = param != 0;
-        ::SetWindowTextW(dialog, UiText(L"Restart Nskry", L"重启 Nskry"));
+        ::SetWindowTextW(dialog, UiText(L"Restart Nscry", L"重启 Nscry"));
         ::SetDlgItemTextW(dialog, IDC_PLUGIN_RESTART_MESSAGE, staged
-            ? UiText(L"The plugin update is ready. Restart Nskry to apply it.", L"插件更新已准备就绪。重启 Nskry 后将应用新版本。")
-            : UiText(L"The plugin is installed. Restart Nskry to load its startup features and shortcuts.", L"插件已安装。重启 Nskry 可加载插件的启动功能和快捷键。"));
+            ? UiText(L"The plugin update is ready. Restart Nscry to apply it.", L"插件更新已准备就绪。重启 Nscry 后将应用新版本。")
+            : UiText(L"The plugin is installed. Restart Nscry to load its startup features and shortcuts.", L"插件已安装。重启 Nscry 可加载插件的启动功能和快捷键。"));
         ::SetDlgItemTextW(dialog, IDYES, UiText(L"Restart now", L"立即重启 App"));
         ::SetDlgItemTextW(dialog, IDCANCEL, UiText(L"Restart later", L"暂不重启"));
         return TRUE;
@@ -940,9 +959,9 @@ void SettingsWindow::OfferPluginRestart(bool stagedUpdate) {
     if (choice != IDYES || !ConfirmSettingsClose()) return;
     const auto error = m_services.restartApp();
     if (error != ERROR_SUCCESS) {
-        const auto message = UiText(L"Could not restart Nskry. Windows error: ", L"无法重启 Nskry。Windows 错误代码：") +
+        const auto message = UiText(L"Could not restart Nscry. Windows error: ", L"无法重启 Nscry。Windows 错误代码：") +
             std::to_wstring(error);
-        ::MessageBoxW(m_hwnd, message.c_str(), L"Nskry", MB_OK | MB_ICONERROR);
+        ::MessageBoxW(m_hwnd, message.c_str(), L"Nscry", MB_OK | MB_ICONERROR);
     }
 }
 void SettingsWindow::Close() { if (m_closed) return; m_closed = true;m_updateLifetime.reset();CancelPluginUpdate(); if (m_hwnd) ::DestroyWindow(m_hwnd); if (m_onClosed) m_onClosed(); }

@@ -6,7 +6,7 @@ Windows OCR 的按需 A/B/C 流程（最多三轮）。本次没有在线 OCR、
 
 ## 安装和使用
 
-在 Nskry 0.5.1 或更新版本的 Settings → Plugins 导入
+在 Nscry 0.5.1 或更新版本的 Settings → Plugins 导入
 `installer/bundled/nskry-ocr.nskryplugin`。若尚无兼容 Provider，将
 `nskry-ocr-provider.nskryplugin` 放在同一目录，并确认同时安装。
 Provider 包的 `engine/` 提供原生 EXE、运行库、两个模型和第三方声明。

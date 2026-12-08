@@ -18,5 +18,13 @@ std::vector<ImageTextSpan> ImageTextSpans(const NskryOcrLayoutV1& layout, int wi
 std::wstring JoinImageText(const std::vector<ImageTextSpan>& spans);
 TranslationBitmap RenderImageTranslation(HBITMAP original, const std::vector<ImageTextSpan>& spans,
                                          std::wstring_view translated);
+struct AdjacentTranslation {
+    int width{};
+    int readableHeight{};
+    TranslationBitmap image;
+};
+// If the original selection cannot accommodate readable English, also compose a larger companion.
+TranslationBitmap RenderImageTranslation(HBITMAP original, const std::vector<ImageTextSpan>& spans,
+                                         std::wstring_view translated, AdjacentTranslation& adjacent);
 void DrawImageTranslation(HDC dc, HBITMAP image, const RECT& canvas);
 } // namespace nskry::translate

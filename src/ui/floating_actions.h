@@ -43,6 +43,12 @@ inline bool PaintFloatingAction(const DRAWITEMSTRUCT& item, const HWND (&buttons
     }
     DrawCenteredEditorIcon(item.hDC, item.rcItem, icons[match - std::begin(buttons)], dpi ? dpi : 96,
                            pressed ? palette.onAccent : palette.text);
+    if ((item.itemState & ODS_FOCUS) && !(item.itemState & ODS_NOFOCUSRECT)) {
+        RECT focus = item.rcItem;
+        const int inset = ::MulDiv(3, dpi ? dpi : 96, 96);
+        ::InflateRect(&focus, -inset, -inset);
+        ::DrawFocusRect(item.hDC, &focus);
+    }
     return true;
 }
 

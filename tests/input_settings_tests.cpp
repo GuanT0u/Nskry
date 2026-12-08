@@ -10,6 +10,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <thread>
 #include <windows.h>
 #include <psapi.h>
 namespace {
@@ -257,6 +258,54 @@ bool VerifyPreviewSettings(nskry::SettingsService& service) {
     return Check(service.Apply(original.settings, error, current.revision), "restore test settings") && ok;
 }
 
+bool VerifySettingsFileContention(nskry::SettingsService& service, const std::filesystem::path& file) {
+    using namespace nskry;
+    const auto original = service.Snapshot();
+    auto draft = original.settings;
+    draft.shortcuts[L"core.undo"] = L"Ctrl+Shift+Z";
+    const auto temporary = file.wstring() + L".tmp-" + std::to_wstring(GetCurrentProcessId());
+    const auto openBlockingReader = [&] {
+        return CreateFileW(file.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                           nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    };
+    HANDLE reader = openBlockingReader();
+    if (!Check(reader != INVALID_HANDLE_VALUE, "open settings reader without delete sharing")) return false;
+
+    std::wstring error;
+    bool ok;
+    {
+        std::jthread release([&] {
+            const ULONGLONG deadline = GetTickCount64() + 1000;
+            while (GetFileAttributesW(temporary.c_str()) == INVALID_FILE_ATTRIBUTES && GetTickCount64() < deadline)
+                Sleep(1);
+            Sleep(50);
+            CloseHandle(reader);
+        });
+        ok = Check(service.Apply(draft, error, original.revision) && error.empty(),
+                   "Apply retries the atomic replace after a blocking reader releases the file");
+    }
+    json::Value saved;
+    std::wstring persistedUndo;
+    ok &= Check(json::ParseUtf8File(file.wstring(), saved) && saved.Find(L"extension") &&
+                saved.Find(L"hotkeys") && saved.Find(L"hotkeys")->GetString(L"core.undo", persistedUndo) &&
+                persistedUndo == L"Ctrl+Shift+Z", "retry persists the new shortcut and preserves extension fields");
+
+    reader = openBlockingReader();
+    if (!Check(reader != INVALID_HANDLE_VALUE, "hold settings file across the entire retry budget")) return false;
+    const auto applied = service.Snapshot();
+    ok &= Check(!service.Apply(original.settings, error, applied.revision) &&
+                error.find(L"Unable to replace the settings file (Win32 error ") != std::wstring::npos &&
+                service.Snapshot().settings == applied.settings && service.Snapshot().revision == applied.revision,
+                "a persistent lock reports the failing step and rolls back settings and revision");
+    CloseHandle(reader);
+    json::Value unchanged;
+    ok &= Check(json::ParseUtf8File(file.wstring(), unchanged) && unchanged == saved &&
+                !std::filesystem::exists(temporary), "the failed save preserves the previous file and removes the temporary file");
+    ok &= Check(service.Apply(original.settings, error, applied.revision),
+                "Apply succeeds again once the persistent lock is released");
+    return ok;
+}
+
 bool VerifySettingsService(nskry::HotkeyManager& hotkeys) {
     using namespace nskry;
     const auto folder = std::filesystem::absolute(
@@ -301,6 +350,7 @@ bool VerifySettingsService(nskry::HotkeyManager& hotkeys) {
     draft.shortcuts[L"core.monitor"] = L"Ctrl+C";
     ok &= Check(!service.Apply(draft, error, applied.revision) && commits == 1, "shortcut conflict rejected by Core");
     ok &= VerifyPreviewSettings(service);
+    ok &= VerifySettingsFileContention(service, file);
     const auto restored = service.Snapshot();
     const int commitsBeforeFailure = commits;
     draft = applied.settings;

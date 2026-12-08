@@ -170,7 +170,7 @@ NskryPluginInfo info{sizeof(info),
                      L"Screen recording",
                      L"nskry-record",
                      L"0.5.0",
-                     L"Nskry Team",
+                     L"Nscry Team",
                      L"On-demand MP4/GIF region recording with optional window follow and MP4 application or output audio.",
                      nullptr,
                      NSKRY_CAP_TOOLBAR_ACTION,
@@ -484,12 +484,10 @@ void LayoutControl() {
     int x = compact ? setupWidths.left : setupWidths.left + statusWidth;
     if (pre) {
         place(fpsChoice, true, x, 8, setupWidths.fps, 180);
-        if (compact)
-            SendMessageW(fpsChoice, CB_SETDROPPEDWIDTH, 90, 0);
+        SendMessageW(fpsChoice, CB_SETDROPPEDWIDTH, dip((std::max)(90, setupWidths.fps)), 0);
         x += setupWidths.fps + setupWidths.gap;
         place(qualityChoice, true, x, 8, setupWidths.quality, 180);
-        if (compact)
-            SendMessageW(qualityChoice, CB_SETDROPPEDWIDTH, 100, 0);
+        SendMessageW(qualityChoice, CB_SETDROPPEDWIDTH, dip((std::max)(144, setupWidths.quality)), 0);
         x += setupWidths.quality + setupWidths.gap;
         if (compact)
             SetWindowTextW(followChoice, nskry::plugin_ui::Text(L"Follow", L"跟随"));
@@ -795,7 +793,7 @@ LRESULT CALLBACK Procedure(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 if (preferencesOnly)
                     return 0;
                 if (serviceV2.version != 2) {
-                    Error(nskry::plugin_ui::Text(L"This version requires capture service v2.", L"此版本需要支持采集服务 v2 的 Nskry。"));
+                    Error(nskry::plugin_ui::Text(L"This version requires capture service v2.", L"此版本需要支持采集服务 v2 的 Nscry。"));
                     return 0;
                 }
                 SessionOptions options;
@@ -1036,7 +1034,7 @@ bool ShowControl(RECT region) {
     layoutMode = -1;
     const auto initial = RecordingBarBounds(region, mi.rcWork, 800, 52);
     window =
-        CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, ClassName, nskry::plugin_ui::Text(L"Nskry — Recording / settings", L"Nskry — 录屏"),
+        CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, ClassName, nskry::plugin_ui::Text(L"Nscry — Recording / settings", L"Nscry — 录屏"),
                         WS_POPUP | WS_BORDER | WS_CLIPCHILDREN, initial.left, initial.top, initial.right - initial.left,
                         initial.bottom - initial.top, nullptr, nullptr, module, nullptr);
     if (!window)
@@ -1127,7 +1125,7 @@ NSKRY_API int32_t NSKRY_CALL nskry_plugin_connect_capture_v2(const NskryCaptureS
     return 1;
 }
 NSKRY_API int32_t NSKRY_CALL nskry_plugin_init(const NskryHostContext *ctx) {
-    return ctx && ctx->structSize >= sizeof(*ctx) && ctx->apiVersion == 2 &&
+    return ctx && ctx->structSize >= NSKRY_HOST_CONTEXT_API2_BASE_SIZE && ctx->apiVersion == 2 &&
            (service.version == 1 || serviceV2.version == 2);
 }
 NSKRY_API void NSKRY_CALL nskry_plugin_execute(const NskryHostContext *ctx) {
@@ -1138,8 +1136,8 @@ NSKRY_API void NSKRY_CALL nskry_plugin_execute(const NskryHostContext *ctx) {
             return;
         }
         gifMode = requestingGif;
-        if (!ctx || ctx->structSize < sizeof(*ctx) || ctx->apiVersion != 2 || serviceV2.version != 2) {
-            Error(nskry::plugin_ui::Text(L"This host does not provide region capture v2. Update the host and recording package together.", L"当前版本缺少区域采集 v2。请一起更新 Nskry 和录屏插件。"));
+        if (!ctx || ctx->structSize < NSKRY_HOST_CONTEXT_API2_BASE_SIZE || ctx->apiVersion != 2 || serviceV2.version != 2) {
+            Error(nskry::plugin_ui::Text(L"This host does not provide region capture v2. Update the host and recording package together.", L"当前版本缺少区域采集 v2。请一起更新 Nscry 和录屏插件。"));
             return;
         }
         selectingOutput = true;

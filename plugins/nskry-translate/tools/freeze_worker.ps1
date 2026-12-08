@@ -26,12 +26,18 @@ if ($RuyCpuLibrary) {
     --exclude-module tensorflow @variant --distpath (Join-Path $outputPath 'dist') `
     --workpath (Join-Path $outputPath 'work') --specpath $outputPath $workerSource
 if ($LASTEXITCODE -ne 0) { throw 'Offline worker freeze failed.' }
+$engine = Join-Path $outputPath 'dist/nskry-translate-worker'
+$internal = Join-Path $engine '_internal'
 if ($RuyCpuLibrary) {
-    $internal = Join-Path $outputPath 'dist/nskry-translate-worker/_internal'
-    # Verify the replacement against the collected Python extension before
-    # removing native libraries from the pinned Windows wheel.
+    # Validate the replacement exports and the assembled runtime dependencies.
     $runtimeOptions = @()
     if ($UseSystemCrt) { $runtimeOptions += '--use-system-crt' }
     & $RuntimePython (Join-Path $PSScriptRoot 'stage_ruy_runtime.py') $internal $cpuLibrary @runtimeOptions
     if ($LASTEXITCODE -ne 0) { throw 'Ruy runtime staging failed.' }
 }
+$engine = (Resolve-Path -LiteralPath $engine).Path
+$runtimeFiles = @(Get-ChildItem -LiteralPath $internal -Recurse -File -Force |
+    ForEach-Object { $_.FullName.Substring($engine.Length + 1).Replace('\', '/') } |
+    Sort-Object)
+if (!$runtimeFiles.Count) { throw 'The frozen offline runtime is empty.' }
+ConvertTo-Json -InputObject $runtimeFiles | Set-Content -LiteralPath (Join-Path $engine 'runtime-files.json') -Encoding UTF8

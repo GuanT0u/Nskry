@@ -2,7 +2,7 @@
 #include "core/json.h"
 #include "core/settings_manager.h"
 
-#include <fstream>
+#include <iterator>
 #include <sstream>
 
 namespace nskry {
@@ -34,6 +34,33 @@ std::wstring GetLocalAppDataPath() {
     return path;
 }
 
+DWORD EnsureConfigDirectory(const std::wstring& configDirectory) {
+    const std::wstring localAppData = GetLocalAppDataPath();
+    if (localAppData.empty()) return ERROR_PATH_NOT_FOUND;
+    const std::wstring appDirectory = localAppData + L"\\Nskry";
+    for (const auto* directory : {&appDirectory, &configDirectory}) {
+        if (::CreateDirectoryW(directory->c_str(), nullptr)) continue;
+        const DWORD error = ::GetLastError();
+        if (error != ERROR_ALREADY_EXISTS) return error;
+    }
+    return ERROR_SUCCESS;
+}
+
+DWORD ReplaceSettingsFile(const std::wstring& temporary, const std::wstring& target) {
+    // A reader opened without FILE_SHARE_DELETE can make MoveFileExW return ERROR_ACCESS_DENIED.
+    // Allow a short bounded wait for those readers, then let Apply roll back if replacement still fails.
+    constexpr DWORD retryDelaysMs[] = {15, 30, 60, 100};
+    for (size_t retry = 0; ; ++retry) {
+        if (::MoveFileExW(temporary.c_str(), target.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+            return ERROR_SUCCESS;
+        const DWORD error = ::GetLastError();
+        if (retry == std::size(retryDelaysMs) ||
+            (error != ERROR_SHARING_VIOLATION && error != ERROR_LOCK_VIOLATION && error != ERROR_ACCESS_DENIED))
+            return error;
+        ::Sleep(retryDelaysMs[retry]);
+    }
+}
+
 } // namespace
 
 SettingsManager& SettingsManager::Instance() {
@@ -63,17 +90,6 @@ void SettingsManager::SetDefaults() {
     m_language = L"system";
     m_officialPluginCatalogUrl.clear();
     m_officialPluginsPageUrl.clear();
-}
-
-bool SettingsManager::EnsureConfigDirectory() const {
-    if (m_configDirectory.empty()) return false;
-
-    const std::wstring localAppData = GetLocalAppDataPath();
-    if (localAppData.empty()) return false;
-    const std::wstring appDirectory = localAppData + L"\\Nskry";
-    if (!::CreateDirectoryW(appDirectory.c_str(), nullptr) && ::GetLastError() != ERROR_ALREADY_EXISTS) return false;
-    if (!::CreateDirectoryW(m_configDirectory.c_str(), nullptr) && ::GetLastError() != ERROR_ALREADY_EXISTS) return false;
-    return true;
 }
 
 bool SettingsManager::Load() {
@@ -151,8 +167,19 @@ bool SettingsManager::Load() {
     return true;
 }
 
-bool SettingsManager::Save() const {
-    if (!EnsureConfigDirectory() || m_settingsPath.empty()) return false;
+bool SettingsManager::Save(std::wstring* error) const {
+    if (error) error->clear();
+    const auto fail = [&](std::wstring_view step, DWORD code = ERROR_SUCCESS) {
+        if (error) {
+            error->assign(step);
+            if (code != ERROR_SUCCESS) *error += L" (Win32 error " + std::to_wstring(code) + L")";
+            *error += L".";
+        }
+        return false;
+    };
+    if (m_settingsPath.empty()) return fail(L"Settings path is unavailable");
+    if (const DWORD code = EnsureConfigDirectory(m_configDirectory); code != ERROR_SUCCESS)
+        return fail(L"Unable to prepare the settings directory", code);
 
     std::wostringstream output;
     output << L"{\n"
@@ -208,28 +235,47 @@ bool SettingsManager::Save() const {
     json::Value defaults, existing, changes;
     if (!json::Parse(LR"({"capture":{"default_save_directory":"","tray_double_click":"capture"},
         "updates":{"check_automatically":true,"include_prerelease":false}})", defaults) ||
-        !json::Parse(output.str(), changes)) return false;
+        !json::Parse(output.str(), changes)) return fail(L"Unable to build settings JSON");
     const auto attributes = GetFileAttributesW(m_settingsPath.c_str());
     if (attributes == INVALID_FILE_ATTRIBUTES) {
-        const auto error = GetLastError();
-        if (error != ERROR_FILE_NOT_FOUND && error != ERROR_PATH_NOT_FOUND) return false;
+        const DWORD code = ::GetLastError();
+        if (code != ERROR_FILE_NOT_FOUND && code != ERROR_PATH_NOT_FOUND)
+            return fail(L"Unable to inspect the existing settings file", code);
     } else if (!json::ParseUtf8File(m_settingsPath, existing) || !existing.IsObject()) {
-        return false; // Never overwrite an unreadable/corrupt configuration with defaults.
+        return fail(L"Unable to read existing settings JSON");
     }
     std::wstring merged;
     if (!json::Serialize(json::MergeObjects(json::MergeObjects(defaults, existing.IsNull() ? defaults : existing), changes), merged))
-        return false;
+        return fail(L"Unable to serialize settings JSON");
     std::string bytes;
-    if (!json::ToUtf8(merged + L"\n", bytes)) return false;
-    if(bytes.size()>MAXDWORD)return false;
-    const auto temporary=m_settingsPath+L".tmp-"+std::to_wstring(GetCurrentProcessId());
-    HANDLE file=CreateFileW(temporary.c_str(),GENERIC_WRITE,0,nullptr,CREATE_ALWAYS,FILE_ATTRIBUTE_NORMAL,nullptr);
-    if(file==INVALID_HANDLE_VALUE)return false;
-    DWORD written{};const bool complete=WriteFile(file,bytes.data(),DWORD(bytes.size()),&written,nullptr) &&
-        written==bytes.size() && FlushFileBuffers(file);
-    CloseHandle(file);
-    if(complete && MoveFileExW(temporary.c_str(),m_settingsPath.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH))return true;
-    DeleteFileW(temporary.c_str());return false;
+    if (!json::ToUtf8(merged + L"\n", bytes)) return fail(L"Unable to encode settings as UTF-8");
+    if (bytes.size() > MAXDWORD) return fail(L"Settings file is too large");
+
+    const auto temporary = m_settingsPath + L".tmp-" + std::to_wstring(::GetCurrentProcessId());
+    HANDLE file = ::CreateFileW(temporary.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) return fail(L"Unable to create the temporary settings file", ::GetLastError());
+
+    DWORD written{};
+    DWORD code = ERROR_SUCCESS;
+    std::wstring_view step;
+    if (!::WriteFile(file, bytes.data(), static_cast<DWORD>(bytes.size()), &written, nullptr)) {
+        code = ::GetLastError();
+        step = L"Unable to write the temporary settings file";
+    } else if (written != bytes.size()) {
+        code = ERROR_WRITE_FAULT;
+        step = L"Incomplete write to the temporary settings file";
+    } else if (!::FlushFileBuffers(file)) {
+        code = ::GetLastError();
+        step = L"Unable to flush the temporary settings file";
+    }
+    ::CloseHandle(file);
+    if (code == ERROR_SUCCESS) {
+        code = ReplaceSettingsFile(temporary, m_settingsPath);
+        if (code == ERROR_SUCCESS) return true;
+        step = L"Unable to replace the settings file";
+    }
+    ::DeleteFileW(temporary.c_str());
+    return fail(step, code);
 }
 
 const std::wstring& SettingsManager::GetHotkey(const std::wstring& commandId) const {

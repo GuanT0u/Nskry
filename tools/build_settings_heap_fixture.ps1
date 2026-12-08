@@ -12,7 +12,7 @@ $mt = (Resolve-Path -LiteralPath $ManifestTool).Path
 $out = [IO.Path]::GetFullPath($OutputDirectory)
 if (Test-Path -LiteralPath $out) { throw 'Use a new output directory.' }
 Copy-Item -LiteralPath $source -Destination $out -Recurse
-$settings = Join-Path $out 'settings-poc/Nskry.Settings.exe'
+$settings = Join-Path $out 'settings-poc/Nscry.Settings.exe'
 $manifest = Join-Path $out 'settings-segment.manifest'
 & $mt -nologo "-inputresource:$settings;#1" "-out:$manifest"
 if ($LASTEXITCODE -ne 0) { throw 'Could not extract the compiled manifest.' }
@@ -51,7 +51,7 @@ function Get-SectionHashes([string]$Path) {
     return $hashes
 }
 
-$original = Join-Path $source 'settings-poc/Nskry.Settings.exe'
+$original = Join-Path $source 'settings-poc/Nscry.Settings.exe'
 $before = Get-SectionHashes $original
 $after = Get-SectionHashes $settings
 $sectionNames = @(@($before.Keys) + @($after.Keys) | Sort-Object -Unique)
@@ -62,7 +62,7 @@ if ($changed.Count -ne 1 -or $changed[0] -ne '.rsrc' -or !$before['.text']) {
 [ordered]@{
     Original = Get-FileHash -LiteralPath $original
     Segment = Get-FileHash -LiteralPath $settings
-    Core = Get-FileHash -LiteralPath (Join-Path $out 'Nskry.exe')
+    Core = Get-FileHash -LiteralPath (Join-Path $out 'Nscry.exe')
     OriginalSections = $before
     SegmentSections = $after
 } | ConvertTo-Json -Depth 3 | Set-Content -LiteralPath (Join-Path $out 'heap-fixture.json') -Encoding utf8

@@ -60,8 +60,82 @@ int CheckOcrPackageLifecycle(const wchar_t *feature, const wchar_t *build, const
         profile.Finish(false);
         return 1;
     }
-    const auto engine = std::filesystem::path(installedTranslation->installPath) / L"engine";
+    const auto &translationManifest = installedTranslation->manifest;
+    ok &= Check(translationManifest.captureActions.size() == 1 &&
+                !translationManifest.captureActions.front().showInToolbar &&
+                translationManifest.shortcuts.size() == 2 &&
+                translationManifest.shortcuts[0].captureAction.empty() &&
+                translationManifest.shortcuts[1].captureAction == L"in-place" &&
+                translationManifest.shortcuts[1].kind == input::Kind::Global,
+                "translation exposes a dedicated capture shortcut without a duplicate toolbar button");
+    const auto original = std::filesystem::path(installedTranslation->installPath);
+    const auto alternate = original.parent_path() / L"Translation local";
+    std::filesystem::rename(original, alternate);
+    ok &= Check(registry.Load() && registry.Find(L"nskry-translate") &&
+                registry.Find(L"nskry-translate")->installPath == alternate.wstring(),
+                "discover translation in a nonstandard plugin directory");
+    const auto engine = alternate / L"engine";
     const auto worker = engine / L"nskry-translate-worker.exe";
+    const auto updates = profile.Path() / L"Nskry/staging/pending-updates";
+    // Model an older host staging an incomplete offline upgrade.
+    ok &= Check(packages.InstallPackage(translation, PluginSource::ThirdParty).restartRequired,
+                "stage an older replacement");
+    const auto pendingStage = std::filesystem::directory_iterator(updates);
+    if (pendingStage == std::filesystem::directory_iterator{}) {
+        profile.Finish(false);
+        return 1;
+    }
+    const auto originalStage = pendingStage->path();
+    const auto pendingFile = updates.parent_path() / L"pending-operations.json";
+    const HANDLE pendingReader = CreateFileW(pendingFile.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+                                             OPEN_EXISTING, 0, nullptr);
+    if (pendingReader != INVALID_HANDLE_VALUE) {
+        const auto replacement = packages.InstallPackage(translation, PluginSource::ThirdParty);
+        CloseHandle(pendingReader);
+        ok &= Check(!replacement.success && replacement.message.find(L"record pending") != std::wstring::npos &&
+                    std::filesystem::is_directory(originalStage) && packages.PendingRestartActions().size() == 1,
+                    "a pending journal write failure preserves the previously staged update");
+    } else {
+        ok &= Check(false, "open the pending journal without delete sharing");
+    }
+    const auto stagedEngine = pendingStage->path() / L"engine";
+    const auto internal = stagedEngine / L"_internal";
+    std::filesystem::create_directories(internal / L"ctranslate2");
+    std::ofstream(stagedEngine / worker.filename()) << "worker";
+    std::ofstream(internal / L"python312.dll") << "Python";
+    std::ofstream(internal / L"base_library.zip") << "stdlib";
+    std::ofstream(internal / L"ctranslate2/ctranslate2.dll") << "CTranslate2";
+    const auto inventory = stagedEngine / L"runtime-files.json";
+    std::ofstream(inventory) << R"(["_internal/vendor.dll"])";
+    const HANDLE locked = CreateFileW(inventory.c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+    std::wstring temporaryFailure;
+    ok &= Check(locked != INVALID_HANDLE_VALUE && !packages.ApplyPendingOperations(&temporaryFailure) &&
+                temporaryFailure.find(L"Unable to read") != std::wstring::npos &&
+                packages.PendingRestartActions().size() == 1 && std::filesystem::exists(inventory),
+                "an unreadable runtime inventory keeps the staged update for retry");
+    if (locked != INVALID_HANDLE_VALUE)
+        CloseHandle(locked);
+    std::wstring incomplete;
+    ok &= Check(!packages.ApplyPendingOperations(&incomplete) &&
+                incomplete.find(L"vendor.dll") != std::wstring::npos &&
+                packages.PendingRestartActions().empty() && !std::filesystem::exists(worker),
+                "an inventory missing a required file rejects the update at restart");
+    ok &= Check(packages.InstallPackage(translation, PluginSource::ThirdParty).restartRequired,
+                "stage a package before corrupting its runtime inventory");
+    const auto corruptStage = std::filesystem::directory_iterator(updates);
+    if (corruptStage == std::filesystem::directory_iterator{}) {
+        profile.Finish(false);
+        return 1;
+    }
+    const auto corruptEngine = corruptStage->path() / L"engine";
+    std::filesystem::create_directory(corruptEngine);
+    std::ofstream(corruptEngine / worker.filename()) << "worker";
+    std::ofstream(corruptEngine / L"runtime-files.json") << "[";
+    std::wstring malformed;
+    ok &= Check(!packages.ApplyPendingOperations(&malformed) &&
+                malformed.find(L"inventory is invalid") != std::wstring::npos &&
+                packages.PendingRestartActions().empty() && !std::filesystem::exists(worker),
+                "malformed JSON rejects the update instead of retrying it at each startup");
     // Stage the online package first to simulate a replacement queued by an
     // older host. Historical offline installs were identified by this file.
     ok &= Check(packages.InstallPackage(translation, PluginSource::ThirdParty).restartRequired,
@@ -81,6 +155,21 @@ int CheckOcrPackageLifecycle(const wchar_t *feature, const wchar_t *build, const
                 packages.InstallPackage(translation, PluginSource::ThirdParty).success &&
                 !std::filesystem::exists(worker),
                 "explicit uninstall and restart permits installing online-only");
+    ok &= Check(packages.InstallPackage(translation, PluginSource::ThirdParty).restartRequired,
+                "stage a replacement with a new runtime layout");
+    const auto newStage = std::filesystem::directory_iterator(updates);
+    if (newStage == std::filesystem::directory_iterator{}) {
+        profile.Finish(false);
+        return 1;
+    }
+    const auto newEngine = newStage->path() / L"engine";
+    std::filesystem::create_directories(newEngine / L"_internal/runtime");
+    std::ofstream(newEngine / worker.filename()) << "worker";
+    std::ofstream(newEngine / L"_internal/runtime/python313.dll") << "runtime";
+    std::ofstream(newEngine / L"runtime-files.json") << R"(["_internal/runtime/python313.dll"])";
+    ok &= Check(packages.ApplyPendingOperations() && registry.Load() &&
+                std::filesystem::is_regular_file(original / L"engine/_internal/runtime/python313.dll"),
+                "the declared runtime is accepted independently of the legacy runtime layout");
     ok &= Check(packages.Uninstall(L"nskry-translate").success && packages.ApplyPendingOperations() &&
                 registry.Load() &&
                 packages.Uninstall(providerId).success &&
@@ -89,7 +178,7 @@ int CheckOcrPackageLifecycle(const wchar_t *feature, const wchar_t *build, const
     return profile.Finish(ok) && ok ? 0 : 1;
 }
 int wmain(int argc, wchar_t **argv) {
-    if ((argc == 6 || argc == 7) && std::wstring_view(argv[1]) == L"--translation-variants") {
+    if ((argc >= 6 && argc <= 8) && std::wstring_view(argv[1]) == L"--translation-variants") {
         nskry::test::Artifacts profile(argv[2], L"translation-variants");
         SetEnvironmentVariableW(L"LOCALAPPDATA", profile.Path().c_str());
         PluginRegistry registry;
@@ -107,11 +196,24 @@ int wmain(int argc, wchar_t **argv) {
         if (!baseline.success) std::wcerr << baseline.message << L'\n';
         ok &= Check(baseline.success && workerPresent(),
                     "install actual offline package");
-        const auto* offlineUpdate = argc == 7 ? argv[6] : argv[3];
-        ok &= Check(registry.SetEnabled(id, false) &&
+        if (!workerPresent())
+            return profile.Finish(false) ? 1 : 2;
+        const auto original = std::filesystem::path(registry.Find(id)->installPath);
+        const auto alternate = original.parent_path() / L"Translation local";
+        std::filesystem::rename(original, alternate);
+        const auto* offlineUpdate = argc >= 7 ? argv[6] : argv[3];
+        if (argc == 8) {
+            ok &= Check(registry.Load() && workerPresent(), "discover actual offline package in its alternate directory");
+            const auto incomplete = packages.InstallPackage(argv[7], PluginSource::Local);
+            ok &= Check(!incomplete.success && incomplete.message.find(L"incomplete") != std::wstring::npos &&
+                        packages.PendingRestartActions().empty() && workerPresent(),
+                        "reject an incomplete real archive before staging");
+        }
+        ok &= Check(registry.Load() && registry.SetEnabled(id, false) &&
                     packages.InstallPackage(offlineUpdate, PluginSource::Local).restartRequired &&
                     packages.ApplyPendingOperations() && registry.Load() && workerPresent() &&
-                    registry.Find(id) && !registry.Find(id)->enabled,
+                    registry.Find(id) && registry.Find(id)->installPath == alternate.wstring() &&
+                    !registry.Find(id)->enabled && !std::filesystem::exists(original),
                     "offline replacement keeps the worker and disabled state");
         const auto refused = packages.InstallPackage(argv[4], PluginSource::Local);
         ok &= Check(!refused.success && refused.message.find(L"remove offline translation") != std::wstring::npos &&
@@ -183,6 +285,14 @@ int wmain(int argc, wchar_t **argv) {
     installed.architecture = L"x64";
     installed.apiVersion = 2;
     installed.toolbarAction = true;
+    const auto installedDirectory = std::filesystem::path(registry.PluginRoot()) / installed.id;
+    std::filesystem::create_directory(installedDirectory);
+    std::ofstream(installedDirectory / L"manifest.json") << R"({
+        "manifest_version": 1, "id": "org.test.update", "name": "Update fixture", "version": "1.0.0",
+        "runtime": {"entry": "fixture.dll", "architecture": "x64", "api_version": 2, "load_policy": "on_demand"},
+        "capabilities": ["toolbar_action"]
+    })";
+    std::ofstream(installedDirectory / L"fixture.dll") << "baseline fixture";
     ok &= Check(
         registry.UpsertInstalled(installed, registry.PluginRoot() + L"\\org.test.update", PluginSource::ThirdParty),
         "test install metadata");
@@ -232,7 +342,7 @@ int wmain(int argc, wchar_t **argv) {
     download.package.reset();
     ok &= Check(!std::filesystem::exists(oldStage), "prepared directory moved without leaked inspection tree");
     ok &= Check(packages.ApplyPendingOperations(&error) && registry.Load() &&
-                    registry.Find(installed.id)->manifest.version == L"1.1.0",
+                    registry.Find(installed.id) && registry.Find(installed.id)->manifest.version == L"1.1.0",
                 "restart application path preserves package lifecycle");
     {
         auto unused = PluginPackageManager::PreparePackage(argv[1], registry.AppRoot(), &error);

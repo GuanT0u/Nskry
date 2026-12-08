@@ -78,6 +78,8 @@ class PluginManager {
     void SetCaptureServiceV2(const NskryCaptureServiceV2& service) { m_captureServiceV2 = service; }
     bool IsLoaded(const std::wstring &pluginId) const;
     std::vector<PluginToolbarAction> GetEnabledToolbarActions(LANGID language = 0) const;
+    bool IsCaptureActionAvailable(const std::wstring &pluginId, const std::wstring &actionId) const;
+    bool PreviewSelection(const std::wstring &pluginId, const NskryHostContext &context);
     std::vector<PluginImageAction> GetEnabledImageActions() const;
     std::vector<ShortcutDefinition> GetShortcutDefinitions() const;
     void SetShortcutProvider(std::function<std::wstring(const ShortcutDefinition &)> provider) {

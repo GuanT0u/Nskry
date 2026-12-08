@@ -35,7 +35,8 @@ AnnotationEngine AnnotationEngine::Clone() const {
     for (const auto& shape : m_shapes) copy.m_shapes.push_back(shape->Clone());
     const auto cloneHistory = [](const auto& source, auto& destination) {
         for (const auto& change : source)
-            destination.push_back({change.index, change.alternate ? change.alternate->Clone() : nullptr});
+            destination.push_back({change.index, change.alternate ? change.alternate->Clone() : nullptr,
+                                   change.changesShapeCount});
     };
     cloneHistory(m_undoStack, copy.m_undoStack);
     cloneHistory(m_redoStack, copy.m_redoStack);
@@ -191,6 +192,16 @@ bool AnnotationEngine::ClearSelection() {
     return std::exchange(m_selected, std::nullopt).has_value();
 }
 
+bool AnnotationEngine::DeleteSelected() {
+    if (!m_selected || m_pointerEdit || m_isDrawing) return false;
+    const auto index = *m_selected;
+    auto shape = m_shapes.begin() + index;
+    RecordChange(index, std::move(*shape), true);
+    m_shapes.erase(shape);
+    m_selected.reset();
+    return true;
+}
+
 std::optional<AnnotationEngine::TextTarget> AnnotationEngine::SelectTextAt(POINT point, int tolerance) {
     for (size_t i = m_shapes.size(); i > 0; --i) {
         const auto* text = dynamic_cast<const TextShape*>(m_shapes[i - 1].get());
@@ -218,11 +229,11 @@ void AnnotationEngine::CommitText(POINT localPt, std::optional<size_t> target, s
 void AnnotationEngine::AddShape(std::unique_ptr<AnnotationShape> shape) {
     const auto index = m_shapes.size();
     m_shapes.push_back(std::move(shape));
-    RecordChange(index, nullptr);
+    RecordChange(index, nullptr, true);
 }
 
-void AnnotationEngine::RecordChange(size_t index, std::unique_ptr<AnnotationShape> alternate) {
-    m_undoStack.push_back({index, std::move(alternate)});
+void AnnotationEngine::RecordChange(size_t index, std::unique_ptr<AnnotationShape> alternate, bool changesShapeCount) {
+    m_undoStack.push_back({index, std::move(alternate), changesShapeCount});
     m_redoStack.clear();
 }
 
@@ -230,11 +241,14 @@ bool AnnotationEngine::ApplyHistory(std::vector<Change>& from, std::vector<Chang
     if (from.empty()) return false;
     ClearSelection();
     auto& change = from.back();
-    if (change.index == m_shapes.size()) {
-        m_shapes.push_back(std::move(change.alternate));
-    } else if (!change.alternate) {
-        change.alternate = std::move(m_shapes.back());
-        m_shapes.pop_back();
+    if (change.changesShapeCount) {
+        const auto position = m_shapes.begin() + change.index;
+        if (change.alternate) {
+            m_shapes.insert(position, std::move(change.alternate));
+        } else {
+            change.alternate = std::move(*position);
+            m_shapes.erase(position);
+        }
     } else {
         change.alternate.swap(m_shapes[change.index]);
         m_selected = change.index;

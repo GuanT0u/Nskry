@@ -10,8 +10,8 @@ param(
 $ErrorActionPreference = 'Stop'
 $exe = (Resolve-Path -LiteralPath $Executable).Path
 $output = (New-Item -ItemType Directory -Path $OutputDirectory -Force).FullName
-if (Get-Process -Name Nskry -ErrorAction SilentlyContinue) {
-    throw 'Nskry is already running in this session. Close it before collecting a separate baseline.'
+if (Get-Process -Name Nscry -ErrorAction SilentlyContinue) {
+    throw 'Nscry is already running in this session. Close it before collecting a separate baseline.'
 }
 
 Add-Type @'
@@ -167,7 +167,7 @@ $core = $null
 $main = [IntPtr]::Zero
 try {
     $core = [Diagnostics.Process]::Start($start)
-    $main = Wait-For { [NativeSettingsProbe]::Find($core.Id, $true, 'NskryMain', $null) } 'Nskry message window'
+    $main = Wait-For { [NativeSettingsProbe]::Find($core.Id, $true, 'NskryMain', $null) } 'Nscry message window'
     if ($IdleSeconds) {
         Start-Sleep -Seconds 2
         $timer = [Diagnostics.Stopwatch]::StartNew()

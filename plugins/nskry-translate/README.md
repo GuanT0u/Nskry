@@ -35,7 +35,7 @@ Copy result copies all translated text; normal text selection also works.
 Save text exports UTF-8. Editing the source invalidates the previous result.
 Settings opens the same window without OCR, model loading or networking.
 
-Translation 0.4.0 requires Nskry 0.5.2 and a compatible local OCR provider for
+Translation 0.4.0 requires Nscry 0.5.3 and a compatible local OCR provider for
 screenshot recognition. The official companion supplies the same PP-OCRv4 and
 layout pipeline used by Text Recognition. Place `nskry-ocr-provider.nskryplugin`
 beside the translation package when importing, or install a compatible provider
@@ -43,9 +43,24 @@ first. The Text Recognition feature is optional. An unavailable provider leaves
 manual text entry usable. A build with `NSKRY_OCR_MODEL_ENGINE=OFF` explicitly
 requests the Windows OCR mode.
 
-Updates to an offline installation must include the offline worker. To switch
+Enable **Show screenshot translations in place** in Translation plugin settings
+to keep the capture selection and show the translated image inside it when
+you use **Translation** on the capture toolbar. Press **Esc** to close the selection.
+English translations first use clear space beside the source text. If the
+selection still cannot fit readable English, a larger translation appears
+beside the original and can be scrolled when it exceeds the available space.
+Under Nscry **Hotkeys**, bind
+**Translate in place** to select an area and start on mouse release. This
+shortcut always uses the overlay. Press **Esc** or click the overlay to close it
+and return to the original application. Disable the preference for the separate
+Translation window. In-place mode uses local layout OCR and the saved engine
+and offline language-pack path. Online engines still ask before sending text.
+
+Updates to an offline installation must include the complete worker runtime. The
+freeze script writes an inventory of the worker's bundled runtime files, which
+Nscry checks when installing or applying a staged update. To switch
 to the online-only package, keep your language packs in an external folder,
-uninstall Translation, restart Nskry, and then import the online-only package.
+uninstall Translation, restart Nscry, and then import the online-only package.
 
 The offline worker now supplies the pinned en→zh model's required source-side
 `>>cmn_Hans<<` language marker (counted inside the token budget). It translates
@@ -124,12 +139,14 @@ cpu_features and Ruy submodules. Configure MSVC Release with
 resulting `ctranslate2.dll` to `freeze_worker.ps1 -RuyCpuLibrary`, keeping the
 pinned Windows 4.6.0 wheel in the freeze environment for the Python extension.
 The recipe checks the extension's imports, omits the wheel's cuDNN and Intel
-OpenMP binaries and excludes Python's optional OpenSSL modules. It freezes the
+OpenMP binaries and excludes Python's optional OpenSSL modules. It also checks
+that the resulting worker's native imports resolve to bundled DLLs or supported
+Windows system libraries. It freezes the
 worker with one inference thread to avoid a Ruy teardown hang on Windows. Record
 the native source revisions and package notices with the output.
 For a candidate using central deployment, pass `-UseSystemCrt` when freezing.
 Install Microsoft's supported x64 Visual C++ v14 Redistributable on the target
-system before running the Nskry installer or the offline worker. This option
+system before running the Nscry installer or the offline worker. This option
 omits the top-level CRT and API-set copies while retaining the wheel's
 private libraries. Test the exact package on the oldest supported Windows.
 

@@ -1,11 +1,11 @@
-# Nskry 二次规划：Distribution / Settings / Plugin Ecosystem
+# Nscry 二次规划：Distribution / Settings / Plugin Ecosystem
 
 > 2026-10-12：本文是 Stage A–G 的历史设计依据。当前安装、Settings、Registry、Runtime 和更新首版已实现；
 > 当前 schema/ABI 以 [SDK](../sdk/nskry_plugin.h) 和 [交付规范](plugins/development_standard.md) 为准。
 > 下方方案示例不表示签名验证、后台自动更新、跨插件依赖或独立命令界面已经实现。
 
 > 保留架构演进与后续重构依据。
-> 本文基于当前 Nskry 的原生 C++ / Win32、托盘常驻、插件 DLL ABI 架构进行扩展。
+> 本文基于当前 Nscry 的原生 C++ / Win32、托盘常驻、插件 DLL ABI 架构进行扩展。
 >
 > 核心目标：在不明显增加 idle RAM 的前提下，补齐安装器、设置中心、官方/第三方插件安装、更新、卸载与插件元数据体系。
 
@@ -20,16 +20,16 @@
 
 ## 1. 本阶段目标
 
-Nskry 后续需要形成完整的普通用户使用链路：
+Nscry 后续需要形成完整的普通用户使用链路：
 
 ```text
 下载 NskrySetup.exe
         ↓
-安装 Nskry
+安装 Nscry
         ↓
 安装过程中可勾选官方插件
         ↓
-Nskry 常驻系统托盘
+Nscry 常驻系统托盘
         ↓
 托盘 → Settings
         ↓
@@ -113,7 +113,7 @@ SettingsWindow
 
 这是本阶段的硬性设计原则。
 
-Nskry 的目标不是“功能越多，后台 RAM 就越高”，而是：
+Nscry 的目标不是“功能越多，后台 RAM 就越高”，而是：
 
 ```text
 Installed ≠ Loaded
@@ -123,7 +123,7 @@ Feature Exists ≠ Feature Running
 
 ## 3.1 Idle 状态允许常驻的内容
 
-Nskry 启动后、用户没有打开 Settings、没有使用任何功能时，只应保留：
+Nscry 启动后、用户没有打开 Settings、没有使用任何功能时，只应保留：
 
 ```text
 Tray / message loop
@@ -151,7 +151,7 @@ OCR runtime
 目标：
 
 ```text
-Nskry 功能持续增加
+Nscry 功能持续增加
         ≠
 idle RAM 线性增加
 ```
@@ -252,12 +252,12 @@ Upload
 
 # 5. Settings UI 生命周期
 
-Settings UI 不应该随 Nskry 启动。
+Settings UI 不应该随 Nscry 启动。
 
 默认：
 
 ```text
-Nskry Start
+Nscry Start
     ↓
 No SettingsWindow
 ```
@@ -337,7 +337,7 @@ plugins/
 
 ```text
 %LOCALAPPDATA%/
-└── Nskry/
+└── Nscry/
     ├── config/
     │   └── settings.json
     │
@@ -435,7 +435,7 @@ caps
 ```text
 下载地址
 update URL
-最低/最高 Nskry 版本
+最低/最高 Nscry 版本
 CPU architecture
 API version
 package hash
@@ -452,9 +452,9 @@ repository
   "manifest_version": 1,
 
   "id": "nskry-ocr",
-  "name": "Nskry OCR",
+  "name": "Nscry OCR",
   "version": "1.2.0",
-  "author": "Nskry Team",
+  "author": "Nscry Team",
   "description": "OCR recognition plugin",
 
   "runtime": {
@@ -492,13 +492,13 @@ repository
 
 # 9. Plugin Registry
 
-Nskry 自己维护：
+Nscry 自己维护：
 
 ```text
 plugin-registry.json
 ```
 
-它是 Nskry 的本地安装数据库，而不是插件作者提供的文件。
+它是 Nscry 的本地安装数据库，而不是插件作者提供的文件。
 
 例如：
 
@@ -544,7 +544,7 @@ loaded
 
 # 10. 官方插件 Catalog
 
-官方插件下载地址不要硬编码在 `Nskry.exe`。
+官方插件下载地址不要硬编码在 `Nscry.exe`。
 
 建立远程 catalog：
 
@@ -704,7 +704,7 @@ mark pending update
     ↓
 提示 Restart
     ↓
-Nskry 重启
+Nscry 重启
     ↓
 PluginManager 加载之前
     ↓
@@ -746,7 +746,7 @@ Install Location
 
 Select Components
 
-☑ Nskry Core
+☑ Nscry Core
 
 Official Plugins
 ☑ Annotation
@@ -759,8 +759,8 @@ Official Plugins
 
 Options
 
-☑ Start Nskry with Windows
-☑ Launch Nskry after installation
+☑ Start Nscry with Windows
+☑ Launch Nscry after installation
 
 ↓
 
@@ -782,7 +782,7 @@ Per-user install
 程序：
 
 ```text
-%LOCALAPPDATA%\Programs\Nskry\Nskry.exe
+%LOCALAPPDATA%\Programs\Nskry\Nscry.exe
 ```
 
 用户数据：
@@ -802,7 +802,7 @@ Setup.exe 不应该自己维护一套 Plugin Installer。
 PackageManager 成熟后，可提供 CLI：
 
 ```text
-Nskry.exe --install-plugin "xxx.nskryplugin" --silent
+Nscry.exe --install-plugin "xxx.nskryplugin" --silent
 ```
 
 Setup：
@@ -818,7 +818,7 @@ Setup：
 例如：
 
 ```text
-Nskry.exe
+Nscry.exe
 --install-plugin bundled/nskry-ocr.nskryplugin
 --silent
 --source official
@@ -842,7 +842,7 @@ UI 安装
 托盘菜单：
 
 ```text
-Nskry
+Nscry
 ─────────────
 Capture
 ─────────────
@@ -928,7 +928,7 @@ Invoke
 │ Plugins                         Check Update │
 ├─────────────────────────────────────────────┤
 │ OCR                             Official ✓  │
-│ Nskry Team                        v1.2.0     │
+│ Nscry Team                        v1.2.0     │
 │ Enabled · Not loaded                         │
 │                     [Update] [Uninstall]    │
 ├─────────────────────────────────────────────┤
@@ -983,7 +983,7 @@ test.nskryplugin
 4. 检查 manifest schema
 5. 校验 plugin id
 6. 校验 architecture
-7. 校验 Nskry compatibility
+7. 校验 Nscry compatibility
 8. 校验 Plugin API version
 9. 检查 entry DLL 是否存在
 10. 检查插件 ID 冲突
@@ -1008,13 +1008,13 @@ test.nskryplugin
 
 # 19. 第三方插件安全模型
 
-Nskry Plugin 是：
+Nscry Plugin 是：
 
 ```text
 Native DLL
 ```
 
-因此插件拥有与 Nskry 相同的用户权限。
+因此插件拥有与 Nscry 相同的用户权限。
 
 第三方安装时必须明确提示：
 
@@ -1026,7 +1026,7 @@ Source: example.com
 Version: 1.0.0
 
 This plugin contains native code and will run
-with the same permissions as Nskry.
+with the same permissions as Nscry.
 
 [Cancel] [Install]
 ```
@@ -1133,7 +1133,7 @@ Host supports API 1
 Plugin API 3
 Host supports API 1
 → Do not Load
-→ Requires newer Nskry
+→ Requires newer Nscry
 ```
 
 未来修改 ABI：
@@ -1187,7 +1187,7 @@ settings.json
 
 不需要 Windows Service。
 
-Nskry 本身已常驻托盘。
+Nscry 本身已常驻托盘。
 
 建议：
 
@@ -1217,7 +1217,7 @@ Settings → Check for Updates
 检查范围：
 
 ```text
-Nskry Core
+Nscry Core
 Official Plugins
 Third-party Plugins with update feed
 ```
@@ -1399,7 +1399,7 @@ startup shortcut / uninstall metadata
 未来可以考虑：
 
 ```text
-Nskry.exe
+Nscry.exe
 =
 Tray / Hotkeys / Capture / Plugin Runtime / Core
 
@@ -1411,7 +1411,7 @@ Settings UI / Plugin Management UI / Heavy UI resources
 打开设置：
 
 ```text
-Nskry.exe
+Nscry.exe
     ↓
 CreateProcess("NskrySettings.exe")
     ↓
@@ -1478,7 +1478,7 @@ Work 区后续实现时应遵守：
 
 1. **Installed != Loaded**
 2. 普通插件默认 `load_policy = on_demand`
-3. Settings UI 不得随 Nskry 启动
+3. Settings UI 不得随 Nscry 启动
 4. Settings 关闭后优先 Destroy，而不是永久 Hide
 5. 插件 catalog 不得无条件随启动请求
 6. 插件安装/更新/Setup 必须共享 PackageManager
@@ -1496,7 +1496,7 @@ Work 区后续实现时应遵守：
 最终 idle 架构应接近：
 
 ```text
-Nskry.exe
+Nscry.exe
 │
 ├── Tray                     常驻
 ├── Message Loop             常驻
@@ -1517,7 +1517,7 @@ Nskry.exe
 
 ```text
 功能越来越多
-但 idle Nskry 仍然保持轻量
+但 idle Nscry 仍然保持轻量
 ```
 
-这应该成为 Nskry 后续所有架构决策的默认约束。
+这应该成为 Nscry 后续所有架构决策的默认约束。

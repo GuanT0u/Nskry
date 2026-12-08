@@ -131,7 +131,7 @@ struct OcrRequest {
 };
 
 NskryPluginInfo kInfo{ sizeof(NskryPluginInfo), NSKRY_PLUGIN_API_VERSION,
-    L"Text recognition", L"nskry-ocr", L"0.7.0", L"Nskry Team",
+    L"Text recognition", L"nskry-ocr", L"0.7.0", L"Nscry Team",
     L"On-demand offline text recognition", nullptr,
     NSKRY_CAP_TOOLBAR_ACTION | NSKRY_CAP_POST_CAPTURE, {} };
 
@@ -298,7 +298,7 @@ void ShowProgress(const ProgressInfo& info) {
     const int x = (std::clamp)((info.anchor.left + info.anchor.right) / 2 - 170, work.left, (std::max)(work.left, work.right - 340));
     const int y = (std::clamp)((info.anchor.top + info.anchor.bottom) / 2 - 60, work.top, (std::max)(work.top, work.bottom - 120));
     if (!s_progressWindow) s_progressWindow = ::CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, name,
-        nskry::plugin_ui::Text(L"Nskry — Text recognition", L"Nskry — 文字识别"), WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN,
+        nskry::plugin_ui::Text(L"Nscry — Text recognition", L"Nscry — 文字识别"), WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN,
         x, y, 340, 120, nullptr, nullptr, wc.hInstance, reinterpret_cast<void*>(static_cast<uintptr_t>(info.generation)));
     else {
         ::SetWindowLongPtrW(s_progressWindow, GWLP_USERDATA, static_cast<LONG_PTR>(info.generation));
@@ -378,7 +378,7 @@ public:
         const int x = work.left + (monitorWidth - width) / 2;
         const int y = work.top + (monitorHeight - height) / 2;
         m_hwnd = ::CreateWindowExW(WS_EX_TOPMOST | WS_EX_APPWINDOW, kClassName,
-            m_result->engine == OcrEngineKind::Accurate ? nskry::plugin_ui::Text(L"Nskry — Text recognition (Accurate)", L"Nskry — 文字识别（精确）") : nskry::plugin_ui::Text(L"Nskry — Text recognition (Fast)", L"Nskry — 文字识别（快速）"),
+            m_result->engine == OcrEngineKind::Accurate ? nskry::plugin_ui::Text(L"Nscry — Text recognition (Accurate)", L"Nscry — 文字识别（精确）") : nskry::plugin_ui::Text(L"Nscry — Text recognition (Fast)", L"Nscry — 文字识别（快速）"),
             WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME |
                 WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_CLIPCHILDREN,
             x, y, width, height, nullptr, nullptr, ::GetModuleHandleW(nullptr), this);
@@ -511,7 +511,9 @@ private:
         RECT client{}; ::GetClientRect(m_hwnd, &client);
         const int minimumText = (std::min)(Dip(180), static_cast<int>(client.right) / 3);
         const int textWidth = (std::clamp)(m_textPaneWidth, minimumText, (std::max)(minimumText, static_cast<int>(client.right) / 2));
-        return {0, 0, client.right - textWidth, (std::max)(0, static_cast<int>(client.bottom) - Dip(44))};
+        const int canvasWidth = client.right - textWidth;
+        const int toolbarHeight = canvasWidth < Dip(620) ? 76 : 40;
+        return {0, 0, canvasWidth, (std::max)(0, static_cast<int>(client.bottom) - Dip(toolbarHeight))};
     }
 
     void LayoutControls() {
@@ -533,20 +535,21 @@ private:
         move(m_textEdit, textLeft + Dip(8), Dip(34), paneWidth, (std::max)(1, footer - Dip(42)));
         move(m_copyTextButton, textLeft + Dip(8), footer, actionWidth, Dip(32));
         move(m_translateButton, textLeft + Dip(14) + actionWidth, footer, (std::max)(1, paneWidth - actionWidth - Dip(6)), Dip(32));
-        int x = Dip(8);
-        const int y = canvas.bottom;
-        const auto place = [&](HWND control, int width) { if (control) ::SetWindowPos(control, nullptr, x, y, Dip(width), Dip(40), SWP_NOZORDER | SWP_NOACTIVATE); x += Dip(width + 4); };
         const bool narrow = canvas.right < Dip(620);
-        place(m_zoomOutButton, narrow ? 30 : 34); place(m_scaleLabel, narrow ? 52 : 58); place(m_zoomInButton, narrow ? 30 : 34);
-        ::SetWindowTextW(m_highlightButton, narrow ? (m_highlights ? nskry::plugin_ui::Text(L"HL: on", L"高亮开") : nskry::plugin_ui::Text(L"HL: off", L"高亮关")) :
-            (m_highlights ? nskry::plugin_ui::Text(L"Highlight", L"高亮") : nskry::plugin_ui::Text(L"Highlight: off", L"高亮关闭")));
-        place(m_highlightButton, narrow ? 64 : 78); place(m_editButton, narrow ? 44 : 52); place(m_copyButton, narrow ? 65 : 78);
-        place(m_saveButton, narrow ? 44 : 54);
-        ::SetWindowTextW(m_rotateButton, narrow ? L"↻ 90°" : nskry::plugin_ui::Text(L"Rotate 90°", L"旋转 90°"));
-        place(m_rotateButton, narrow ? 52 : 88);
-        m_engineAtTop = m_engineButton && x + Dip(106) > canvas.right;
-        if (m_engineAtTop) ::SetWindowPos(m_engineButton, nullptr, canvas.right - Dip(112), Dip(4), Dip(106), Dip(28), SWP_NOZORDER | SWP_NOACTIVATE);
-        else place(m_engineButton, 106);
+        ::SetWindowTextW(m_highlightButton, m_highlights ? nskry::plugin_ui::Text(L"Highlight on", L"高亮开启")
+                                                        : nskry::plugin_ui::Text(L"Highlight off", L"高亮关闭"));
+        const std::pair<HWND, int> actions[] = {{m_zoomOutButton, 32}, {m_scaleLabel, 54}, {m_zoomInButton, 32},
+            {m_highlightButton, 96}, {m_rotateButton, 76}, {m_editButton, 48}, {m_copyButton, 70},
+            {m_saveButton, 48}, {m_engineButton, 106}};
+        int x = Dip(8), y = canvas.bottom + Dip(4);
+        for (size_t i = 0; i < std::size(actions); ++i) {
+            if (narrow && i == 5) { x = Dip(8); y += Dip(36); }
+            const auto [button, width] = actions[i];
+            if (!button) continue;
+            const int available = (std::max)(1, static_cast<int>(canvas.right) - x - Dip(4));
+            move(button, x, y, (std::min)(Dip(width), available), Dip(32));
+            x += Dip(width + 4);
+        }
         UpdateScaleLabel();
     }
 
@@ -621,7 +624,7 @@ private:
         if (saved) ::RestoreDC(dc, saved);
         ::SetBkMode(dc, TRANSPARENT); ::SetTextColor(dc, colors.text);
         const wchar_t* hint = nskry::plugin_ui::Text(L"Zoom / pan shortcuts: Settings → Hotkeys → Text recognition", L"缩放和平移快捷键可在「设置 → 快捷键 → 文字识别」中修改");
-        RECT hintArea{canvas.left + 10, canvas.top + 8, canvas.right - (m_engineAtTop ? 120 : 10), canvas.top + 30};
+        RECT hintArea{canvas.left + Dip(10), canvas.top + Dip(8), canvas.right - Dip(10), canvas.top + Dip(30)};
         ::DrawTextW(dc, hint, -1, &hintArea, DT_SINGLELINE | DT_END_ELLIPSIS | DT_VCENTER);
     }
 
@@ -798,8 +801,8 @@ private:
                 const auto status = translate ? translate(&request, &result) : NSKRY_TRANSLATION_UNAVAILABLE;
                 error[511] = 0;
                 if (status != NSKRY_TRANSLATION_ACCEPTED && status != NSKRY_TRANSLATION_CANCELED && ::IsWindow(owner))
-                    ::MessageBoxW(owner, error[0] ? error : nskry::plugin_ui::Text(L"Enable/install a text translation plugin and use a matching Core build.", L"请启用或安装翻译插件，并使用兼容的 Nskry 版本。"),
-                        nskry::plugin_ui::Text(L"Nskry — Translation", L"Nskry — 翻译"), MB_OK | MB_ICONINFORMATION);
+                    ::MessageBoxW(owner, error[0] ? error : nskry::plugin_ui::Text(L"Enable/install a text translation plugin and use a matching Core build.", L"请启用或安装翻译插件，并使用兼容的 Nscry 版本。"),
+                        nskry::plugin_ui::Text(L"Nscry — Translation", L"Nscry — 翻译"), MB_OK | MB_ICONINFORMATION);
                 return 0;
             }
             if (LOWORD(wp) == kZoomOutId) { RECT canvas = CanvasRect(); ZoomAt({ (canvas.left + canvas.right) / 2, (canvas.top + canvas.bottom) / 2 }, 1.0 / 1.2); return 0; }
@@ -952,7 +955,6 @@ private:
     HFONT m_font{};
     std::unique_ptr<OcrJobResult> m_result;
     bool m_highlights{ true };
-    bool m_engineAtTop{};
     bool m_windowOwnsLifetime{};
     bool m_writingTextSelection{};
     size_t m_dragWord{NoWord};
@@ -1030,12 +1032,12 @@ extern "C" NSKRY_API int32_t NSKRY_CALL nskry_plugin_connect_text_translation_v1
 }
 
 extern "C" NSKRY_API int32_t NSKRY_CALL nskry_plugin_init(const NskryHostContext* context) {
-    return context && context->structSize >= sizeof(NskryHostContext) &&
+    return context && context->structSize >= NSKRY_HOST_CONTEXT_API2_BASE_SIZE &&
         context->apiVersion == NSKRY_PLUGIN_API_VERSION && CreateDispatchWindow() ? 1 : 0;
 }
 
 extern "C" NSKRY_API void NSKRY_CALL nskry_plugin_execute(const NskryHostContext* context) {
-    if (!context || context->structSize < sizeof(NskryHostContext) || !context->capturedBitmap || !s_dispatchWindow) return;
+    if (!context || context->structSize < NSKRY_HOST_CONTEXT_API2_BASE_SIZE || !context->capturedBitmap || !s_dispatchWindow) return;
     int width{}, height{};
     if (!GetBitmapSize(context->capturedBitmap, width, height)) {
         if (context->showNotification) context->showNotification(nskry::plugin_ui::Text(L"The selected image is not available for text recognition.", L"所选图片不可用于文字识别。"), 2500);
