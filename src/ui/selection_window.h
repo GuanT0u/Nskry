@@ -1,6 +1,8 @@
 #pragma once
 
 #include "interop/window_info.h"
+#include "interop/element_hit_test.h"
+#include "core/capture_preferences.h"
 #include "capture/crop_region.h"
 #include "ui/annotation/annotation_engine.h"
 #include "core/plugin_actions.h"
@@ -9,6 +11,8 @@
 #include "ui/annotation_toolbar_controls.h"
 #include "ui/toolbar_tooltip.h"
 #include "ui/ui_preferences.h"
+#include "ui/snap_backdrop.h"
+#include "ui/snap_transition.h"
 #include <functional>
 #include <vector>
 #include <mutex>
@@ -82,7 +86,19 @@ private:
     void TakeSnapshot();
     void CleanupGdi();
 
-    void OnMouseMove(int x, int y);
+    void OnMouseMove(int x, int y, bool keyboard = false);
+    bool NudgeSelection(WPARAM key);
+    void UpdateSnap(POINT screen);
+    bool ScrollElement(int direction);
+    void ShowSnapBounds(RECT screen);
+    void ScrollRatio(short delta);
+    void SetRatio(SIZE ratio, int preset);
+    void ShowRatioMenu(RECT button);
+    void DrawRatioDial(HDC dc);
+    void ShowPaddingMenu(RECT button);
+    void ScheduleWindowBackdrop();
+    void RefreshWindowBackdrop();
+    void PaintSnapBackdrop(HDC target, RECT capture, POINT offset) const;
     void OnLButtonDown(int x, int y);
     void OnLButtonUp(int x, int y);
     void OnPaint(HWND hwnd);
@@ -102,6 +118,8 @@ private:
         WidthChoice,   // Stroke width
         ColorChoice,   // Palette color
         PluginAction,
+        AspectRatio,
+        SnapPadding,
         More
     };
 
@@ -146,7 +164,7 @@ private:
     void UpdateAccessibleToolbar();
     void NotifyToolbarFocus();
     void DrawInfoBox(HDC hdc, RECT selectionRect);
-    HBITMAP CaptureSelectedRegion(RECT localRect);
+    HBITMAP CaptureSelectedRegion(RECT localRect, bool annotate = false);
     void FinishWithAction(SelectionAction action, std::wstring pluginId = {}, std::wstring actionId = {});
     void CommitTextEdit();
     void OpenTextEdit(POINT client, POINT image, std::optional<AnnotationEngine::TextTarget> target = {});
@@ -166,8 +184,8 @@ private:
     // GDI resources
     HDC     m_hdcSnapshot{};
     HBITMAP m_bmpSnapshot{};
-    HDC     m_hdcBlack{};
-    HBITMAP m_bmpBlack{};
+    HDC     m_hdcDimmed{};
+    HBITMAP m_bmpDimmed{};
     HDC     m_hdcBack{};          // Persistent full-screen paint buffer; avoids allocating per mouse move.
     HBITMAP m_bmpBack{};
     HFONT   m_font{};
@@ -191,8 +209,31 @@ private:
     // Hover / drag state
     HWND  m_targetHwnd{};
     RECT  m_targetBounds{};
+    CapturePreferences m_preferences;
+    std::shared_ptr<ElementHitTest> m_elementRequest;
+    std::vector<RECT> m_elementPath;
+    size_t m_elementLevel{};
+    POINT m_lastElementPoint{LONG_MIN, LONG_MIN};
+    RECT m_snapBounds{};
+    RECT m_selectedSnapBounds{};
+    HWND m_backdropSource{};
+    RECT m_backdropBounds{};
+    COLORREF m_backdropColor{};
+    bool m_backdropPending{};
+    SnapBackdrop m_backdrop;
+    bool m_snapPadded{};
+    bool m_selectedSnapPadded{};
+    SnapTransition m_snapTransition;
+    void StopSnapTransition();
     RECT  m_hoveredRect{};     // local coords
     POINT m_dragStart{};
+    POINT m_pointer{};
+    bool m_dragMoved{};
+    SIZE m_ratio{};
+    int m_ratioPreset = -1;
+    int m_ratioWheelDelta{};
+    bool m_ratioDial{};
+    POINT m_ratioDialPoint{};
     RECT  m_dragRect{};        // local coords
 
     // Adjusting state (modifying selected rect)

@@ -123,17 +123,18 @@ InteractionStyle InteractionPage::Value() {
         m_style.cursors[i].style = CursorStyle(SendMessageW(m_cursor[i], CB_GETCURSEL, 0, 0));
     return NormalizeInteractionStyle(m_style);
 }
-void InteractionPage::Layout() {
+void InteractionPage::Layout(bool scrolling) {
     RECT r{};
     GetClientRect(m_hwnd, &r);
     const UINT dpi = ::GetDpiForWindow(m_hwnd);
     const int units = dpi ? dpi : 96;
-    const auto move = [units](HWND control, HWND, int x, int y, int w, int h, UINT flags) {
+    const auto move = [units, scrolling](HWND control, HWND, int x, int y, int w, int h, UINT flags) {
         const auto scale = [units](int n) { return ::MulDiv(n, units, 96); };
-        ::SetWindowPos(control, nullptr, scale(x), scale(y), scale(w), scale(h), flags);
+        ::SetWindowPos(control, nullptr, scale(x), scale(y), scale(w), scale(h), flags | SWP_NOCOPYBITS | SWP_NOREDRAW | (scrolling ? SWP_NOSIZE : 0));
     };
     r.right = ::MulDiv(r.right, 96, units);
     r.bottom = ::MulDiv(r.bottom, 96, units);
+    m_scroll = std::clamp(m_scroll, 0, (std::max)(0, kContentHeight - int(r.bottom)));
     SCROLLINFO s{sizeof(s), SIF_RANGE | SIF_PAGE | SIF_POS, 0, kContentHeight - 1, UINT(r.bottom), m_scroll};
     SetScrollInfo(m_hwnd, SB_VERT, &s, TRUE);
     const int right = (std::max)(180, static_cast<int>(r.right) - 8);
@@ -151,6 +152,9 @@ void InteractionPage::Layout() {
         }
         move(item.hwnd, nullptr, x, item.y - m_scroll, width, item.h, SWP_NOZORDER | SWP_NOACTIVATE);
     }
+    // Moving many siblings individually can copy an overlapping neighbour's pixels.
+    // Invalidate the final arrangement once, including newly exposed background.
+    RedrawWindow(m_hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN);
 }
 void InteractionPage::Scroll(int pos) {
     RECT r{};
@@ -159,8 +163,10 @@ void InteractionPage::Scroll(int pos) {
     const int units = dpi ? dpi : 96;
     r.right = ::MulDiv(r.right, 96, units);
     r.bottom = ::MulDiv(r.bottom, 96, units);
-    m_scroll = std::clamp(pos, 0, (std::max)(0, kContentHeight - int(r.bottom)));
-    Layout();
+    const int next = std::clamp(pos, 0, (std::max)(0, kContentHeight - int(r.bottom)));
+    if (next == m_scroll) return;
+    m_scroll = next;
+    Layout(true);
 }
 
 void InteractionPage::EnsureVisible(HWND control) {
@@ -196,7 +202,7 @@ LRESULT CALLBACK InteractionPage::Proc(HWND w, UINT m, WPARAM p, LPARAM l) {
 LRESULT InteractionPage::Handle(UINT m, WPARAM p, LPARAM l) {
     switch (m) {
     case WM_SIZE:
-        Scroll(m_scroll);
+        Layout();
         return 0;
     case WM_ERASEBKGND: {
         RECT client{};
@@ -207,9 +213,10 @@ LRESULT InteractionPage::Handle(UINT m, WPARAM p, LPARAM l) {
         return TRUE;
     }
     case WM_CTLCOLORSTATIC:
+    case WM_CTLCOLORLISTBOX:
     case WM_CTLCOLOREDIT: {
         const auto palette = GetDesktopPalette();
-        const bool field = std::find(std::begin(m_files), std::end(m_files), reinterpret_cast<HWND>(l)) != std::end(m_files);
+        const bool field = m == WM_CTLCOLORLISTBOX || std::find(std::begin(m_files), std::end(m_files), reinterpret_cast<HWND>(l)) != std::end(m_files);
         const auto color = field ? palette.panel : palette.window;
         ::SetBkColor(reinterpret_cast<HDC>(p), color);
         ::SetTextColor(reinterpret_cast<HDC>(p), palette.text);
@@ -236,6 +243,7 @@ LRESULT InteractionPage::Handle(UINT m, WPARAM p, LPARAM l) {
         case SB_PAGEDOWN:
             v += int(s.nPage);
             break;
+        case SB_THUMBPOSITION:
         case SB_THUMBTRACK:
             v = s.nTrackPos;
             break;

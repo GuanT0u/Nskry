@@ -21,7 +21,8 @@ General 跳转、冲突检查、录制/输入/删除和持久化沿用原机制�
 宿主加载声明 commands 的 DLL 时要求 `nskry_plugin_command_v1` 导出。
 传入 `NskryCommandV1`（structSize/version=1/id）和 caller-owned `NskryCommandResultV1` 错误缓冲。
 返回 OK / FAILED / UNSUPPORTED；错误缓冲不能保留或越界，导出不能抛异常。
-命令在 UI 线程执行，必须非阻塞；只允许 manifest 声明的 command ID，且只向已加载 DLL 交付。
+命令在 UI 线程执行，必须非阻塞；只允许 manifest 声明的 command ID，默认只向已加载 DLL 交付。
+独立入口可在对应 command 快捷键上显式声明 `"load_on_command":true`。宿主验证命令声明、插件启用状态及兼容性后按需加载，沿用 UI 偏好与命令调用接口。此字段仅接受布尔值，仅适用于 command。
 闲置 stop 不加载 DLL。禁用后仍允许已加载实例收到显式清理命令，不能因此启动新的 execute。
 这不提供原生 DLL 沙箱，也不承诺恶意插件遵守清理语义。
 

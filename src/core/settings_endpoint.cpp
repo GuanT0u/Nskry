@@ -15,6 +15,7 @@ Value EncodeSettings(const SettingsSnapshot& snapshot) {
         {L"runAtStartup", Value(value.runAtStartup)}, {L"notifications", Value(value.notifications)},
         {L"hideMonitorOnSourceFocus", Value(value.hideMonitorOnSourceFocus)}, {L"showStartupHint", Value(value.showStartupHint)},
         {L"shadowEnabled", Value(value.visuals.shadowEnabled)}, {L"cornersEnabled", Value(value.visuals.cornersEnabled)},
+        {L"capture", EncodeCapturePreferences(value.capture)},
         {L"visuals", style_fields::Encode(value.visuals)}, {L"interaction", style_fields::Encode(value.interaction)},
         {L"appVersion", Value(std::wstring(NSKRY_VERSION))}, {L"pluginApi", Value(double(NSKRY_PLUGIN_API_VERSION))}});
 }
@@ -26,7 +27,7 @@ bool ReadBool(const Value& object, const wchar_t* key, bool& target) {
 bool ReadSettingsPatch(const Value& payload, UserSettings& target, const std::vector<ShortcutDefinition>& catalog) {
     static constexpr std::wstring_view keys[]{L"revision", L"theme", L"language", L"runAtStartup",
         L"notifications", L"hideMonitorOnSourceFocus", L"showStartupHint", L"shadowEnabled", L"cornersEnabled",
-        L"shortcuts", L"visuals", L"interaction"};
+        L"shortcuts", L"visuals", L"interaction", L"capture"};
     const auto* object = payload.AsObject();
     if (!object || !std::all_of(object->begin(), object->end(), [&](const auto& item) {
         return std::find(std::begin(keys), std::end(keys), item.first) != std::end(keys);
@@ -37,6 +38,7 @@ bool ReadSettingsPatch(const Value& payload, UserSettings& target, const std::ve
         !ReadBool(payload, L"showStartupHint", target.showStartupHint) ||
         !ReadBool(payload, L"shadowEnabled", target.visuals.shadowEnabled) ||
         !ReadBool(payload, L"cornersEnabled", target.visuals.cornersEnabled)) return false;
+    if (const auto* capture = payload.Find(L"capture"); capture && !DecodeCapturePreferences(*capture, target.capture)) return false;
     if (const auto* visuals = payload.Find(L"visuals"); visuals && !style_fields::Decode(*visuals, target.visuals))
         return false;
     if (const auto* interaction = payload.Find(L"interaction"); interaction && !style_fields::Decode(*interaction, target.interaction))

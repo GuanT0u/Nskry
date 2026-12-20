@@ -16,6 +16,7 @@ struct TestRun {
     int step{}, messages{}, expected{};
     bool passed = true;
     bool configuring{}, direct{}, copied{};
+    int saves{};
     int offset{};
     UINT message{};
     int delta{};
@@ -79,7 +80,7 @@ void AdjustDefaults(HWND source) {
     if (!dialog) return;
     KillTimer(source, 1);
     const bool defaultHorizontal = run->direct ? run->horizontal : !run->horizontal;
-    SendDlgItemMessageW(dialog, IDC_SCROLL_DIRECTION, CB_SETCURSEL, defaultHorizontal, 0);
+    SendDlgItemMessageW(dialog, defaultHorizontal ? IDC_SCROLL_HORIZONTAL : IDC_SCROLL_DIRECTION, BM_CLICK, 0, 0);
     CheckDlgButton(dialog, IDC_SCROLL_VIRTUAL_CURSOR, run->direct && run->horizontal ? BST_CHECKED : BST_UNCHECKED);
     SendMessageW(dialog, WM_COMMAND, IDOK, 0);
 }
@@ -102,50 +103,50 @@ void Step(HWND source) {
     const auto direction = GetDlgItem(panel, 108), start = GetDlgItem(panel, 105);
     if (run->direct) {
         if (++run->step == 1) {
-            Check(!IsWindowVisible(start) && IsWindowEnabled(direction) &&
+            Check(!start && IsWindowEnabled(direction) &&
                   SendMessageW(checkbox, BM_GETCHECK, 0, 0) == (run->horizontal ? BST_CHECKED : BST_UNCHECKED),
                   "Saved options allow scrolling immediately");
             if (run->horizontal)
                 SendWheel(panel, screen, WM_MOUSEHWHEEL, 120);
             else
                 SendMessageW(run->child, WM_MOUSEWHEEL, MAKEWPARAM(0, static_cast<WORD>(-120)), 0);
-        } else if (!IsWindowEnabled(direction) || run->step == 18) {
-            Check(!IsWindowEnabled(direction), "First stitched movement locks the capture options");
-            if (IsWindowEnabled(direction)) {
+        } else if (!IsWindowEnabled(checkbox) || run->step == 18) {
+            Check(!IsWindowEnabled(checkbox) && !IsWindowEnabled(GetDlgItem(panel, run->horizontal ? 108 : 109)),
+                  "First stitched movement locks the capture options");
+            if (IsWindowEnabled(checkbox)) {
                 HWND status = FindWindowExW(panel, nullptr, L"STATIC", nullptr);
-                status = FindWindowExW(panel, status, L"STATIC", nullptr);
+
                 wchar_t hint[128]{};
                 GetWindowTextW(status, hint, ARRAYSIZE(hint));
                 std::wcerr << L"Wheel count " << run->messages << L", panel status " << hint << L'\n';
             }
             KillTimer(source, 1);
-            SendMessageW(panel, WM_COMMAND, 102, 0);
+            Check(IsWindowVisible(GetDlgItem(panel, 110)), "Save available on a current host");
+            SendDlgItemMessageW(panel, 110, BM_CLICK, 0, 0);
+            Check(run->saves == 1 && IsWindowVisible(panel), "Cancel save keeps the stitched result");
+            if (run->horizontal) SendDlgItemMessageW(panel, 110, BM_CLICK, 0, 0);
+            else SendMessageW(panel, WM_COMMAND, 102, 0);
             SendMessageW(panel, WM_CLOSE, 0, 0);
         }
         return;
     }
     switch (run->step++) {
     case 0:
-        Check(!IsWindowVisible(start) && IsWindowEnabled(GetDlgItem(panel, 102)) &&
-              IsWindowEnabled(direction) && SendMessageW(direction, CB_GETCURSEL, 0, 0) == int(!run->horizontal),
+        Check(!start && !IsWindowVisible(GetDlgItem(panel, 110)) && IsWindowEnabled(GetDlgItem(panel, 102)) &&
+              IsWindowEnabled(direction) && SendMessageW(direction, BM_GETCHECK, 0, 0) == int(run->horizontal),
               "The saved direction is ready immediately and first-scroll options are still available");
         SendWheel(panel, screen, WM_MOUSEWHEEL, -120);
         break;
     case 1:
         Check(run->messages == 0, "Preview does not forward input while disabled");
-        SendMessageW(direction, CB_SETCURSEL, run->horizontal, 0);
-        SendMessageW(panel, WM_COMMAND, MAKEWPARAM(108, CBN_SELCHANGE), reinterpret_cast<LPARAM>(direction));
+        SendDlgItemMessageW(panel, run->horizontal ? 109 : 108, BM_CLICK, 0, 0);
         SendMessageW(checkbox, BM_SETCHECK, BST_CHECKED, 0);
         SendMessageW(panel, WM_COMMAND, MAKEWPARAM(107, BN_CLICKED), reinterpret_cast<LPARAM>(checkbox));
-        Check(IsWindowVisible(start) && !IsWindowEnabled(GetDlgItem(panel, 102)),
-              "Changing a temporary option pauses sampling and exposes Start");
-        SendWheel(panel, screen, WM_MOUSEWHEEL, -120);
+        Check(!start && IsWindowEnabled(GetDlgItem(panel, 102)) && IsWindowEnabled(checkbox) &&
+              IsWindowEnabled(direction) && IsDlgButtonChecked(panel, run->horizontal ? 109 : 108) == BST_CHECKED,
+              "Adjusted options take effect without a Start step");
         break;
     case 2:
-        Check(run->messages == 0, "Preview does not forward input while editing pending options");
-        SendMessageW(panel, WM_COMMAND, MAKEWPARAM(105, BN_CLICKED), reinterpret_cast<LPARAM>(start));
-        Check(!IsWindowVisible(start) && !IsWindowEnabled(checkbox) && !IsWindowEnabled(direction),
-              "Start applies the temporary options and locks capture");
         SendMessageW(panel, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(preview.x - 20, preview.y));
         SendWheel(panel, screen, WM_MOUSEWHEEL, -120);
         run->expected = run->horizontal ? 120 : -120;
@@ -235,6 +236,12 @@ int wmain(int argc, wchar_t** argv) {
     const auto dll = LoadLibraryW(argv[1]);
     if (!dll)
         return 2;
+    const auto info = reinterpret_cast<decltype(&nskry_plugin_info)>(GetProcAddress(dll, "nskry_plugin_info"));
+    const auto* metadata = info ? info() : nullptr;
+    if (!metadata || !(metadata->caps & NSKRY_CAP_NO_HOST_D3D)) {
+        std::cerr << "Scrolling capture must not require a shared D3D device.\n";
+        return 2;
+    }
     const auto execute = reinterpret_cast<decltype(&nskry_plugin_execute)>(GetProcAddress(dll, "nskry_plugin_execute"));
     const auto setUi = reinterpret_cast<NskrySetUiPreferencesV1>(GetProcAddress(dll, kNskrySetUiPreferencesV1));
     const auto settings = reinterpret_cast<int32_t(NSKRY_CALL*)(HWND)>(
@@ -298,9 +305,17 @@ int wmain(int argc, wchar_t** argv) {
                                                : info.bmWidth == 240 && info.bmHeight == 246;
             return 1;
         };
+        context.saveBitmapToFile = [](HWND owner, HBITMAP result, HWND source) -> int32_t {
+            BITMAP info{};
+            Check(owner == FindPanel() && source == run->source && GetObjectW(result, sizeof(info), &info) &&
+                  (run->horizontal ? info.bmWidth == 276 && info.bmHeight == 210
+                                   : info.bmWidth == 240 && info.bmHeight == 246), "Save receives the stitched bitmap");
+            return ++run->saves == 2;
+        };
+        if (!test.direct) context.structSize = NSKRY_HOST_CONTEXT_TEXT_PREVIEW_SIZE;
         execute(&context);
         const auto next = nskry::scroll::LoadScrollPreferences();
-        passed &= test.passed && (test.direct ? test.copied : test.step == 6) &&
+        passed &= test.passed && (test.direct ? (horizontal ? test.saves == 2 : test.copied) : test.step == 6) &&
                   next.axis == stored.axis && next.virtualCursor == stored.virtualCursor;
         DeleteObject(bitmap);
         DestroyWindow(test.source);

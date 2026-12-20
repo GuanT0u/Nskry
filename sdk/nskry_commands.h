@@ -19,4 +19,4 @@ enum NskryCommandStatusV1 : int32_t {
 };
 using NskryCommandHandlerV1 = int32_t(__cdecl *)(const NskryCommandV1 *, NskryCommandResultV1 *);
 // Optional export nskry_plugin_command_v1. UI thread, nonblocking; never throws.
-// Host dispatches declared commands ONLY to already-loaded DLLs; no idle loading.
+// Commands require an active session unless explicitly declared load_on_command.

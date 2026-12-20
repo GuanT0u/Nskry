@@ -1,10 +1,15 @@
 #pragma once
 #include "ui/annotation/annotation_engine.h"
 #include "ui/ui_preferences.h"
+#include "nskry_native_controls.h"
 #include <commctrl.h>
 #include <optional>
 
 namespace nskry {
+inline void BeginAnnotation(AnnotationEngine& engine, POINT point) {
+    engine.OnMouseDown(point, SettingsManager::Instance().Capture().numberStyle);
+}
+
 inline UINT ConfiguredShapeConstraintKey() {
     return ShapeConstraintKey(SettingsManager::Instance().GetShortcutValue(ShapeConstraintShortcut));
 }
@@ -80,6 +85,7 @@ public:
                 WS_CHILD | WS_TABSTOP | TBS_NOTICKS | TBS_TOOLTIPS | TBS_TRANSPARENTBKGND,
                 0, 0, 0, 0, surface, nullptr, ::GetModuleHandleW(nullptr), nullptr);
             if (!m_control) return;
+            native_controls::StyleField(m_control, DesktopUiPreferences().theme, DesktopHighContrast(), true);
             ::SetWindowSubclass(m_control, KeyRelay, 1, reinterpret_cast<DWORD_PTR>(keyboardOwner));
             ::SendMessageW(m_control, TBM_SETRANGE, FALSE,
                 MAKELPARAM(AnnotationEngine::MinMosaicBlockSize, AnnotationEngine::MaxMosaicBlockSize));

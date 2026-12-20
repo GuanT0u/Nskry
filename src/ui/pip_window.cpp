@@ -1,4 +1,5 @@
 #include "pch.h"
+#include "ui/toolbar_menu.h"
 #include "ui/floating_actions.h"
 #include <oleacc.h>
 #include "ui/ui_preferences.h"
@@ -127,9 +128,17 @@ PipWindow::PipWindow(
 
     // --- Create toolbar child window (initially hidden) --------------------
     CreateToolbarWindow();
+    m_imagePreview.SetVisibilityHandler([this](bool visible) {
+        m_inlinePreviewVisible = visible;
+        m_previewButtons.Refresh(m_imageActions, m_imagePreview);
+        UseWindowPainter(m_hoverFade.IsLayered() || visible);
+    });
 }
 
 PipWindow::~PipWindow() {
+    m_imagePreview.SetVisibilityHandler({});
+    m_imagePreview.Clear();
+    m_hoverFade.Configure(nullptr, {});
     m_visualStyle.reset();
     CommitTextEdit();
     if (m_font) {
@@ -162,6 +171,105 @@ PipWindow::~PipWindow() {
 // ---------------------------------------------------------------------------
 // Show
 // ---------------------------------------------------------------------------
+
+void PipWindow::SetHoverFade(const CapturePreferences& settings) {
+    m_hoverFade.Configure(nullptr, {});
+    UseWindowPainter(m_inlinePreviewVisible);
+    m_hoverFade.Configure(m_hwnd, settings, [this] {
+        UseWindowPainter(m_hoverFade.IsLayered() || m_inlinePreviewVisible);
+    });
+}
+
+void PipWindow::UseWindowPainter(bool enabled) {
+    if (enabled != m_layerCompatible) {
+        {
+            std::lock_guard lock(m_renderMutex);
+            if (enabled) {
+                // A DXGI HWND swap chain is composed apart from the native
+                // layered window. The opt-in path paints into its redirection surface.
+                m_swapChain = nullptr;
+                m_device->Context()->Flush();
+                m_layerCompatible = true;
+            } else {
+                try {
+                    CreateSwapChain(m_contentW, m_contentH);
+                    m_layerCompatible = false;
+                    m_scaledFrame = {};
+                    m_scaledTarget = nullptr;
+                    m_scaledStaging = nullptr;
+                    m_scaledView = nullptr;
+                    m_scaledSize = {};
+                    m_frameView = nullptr;
+                    if (m_lastFrameTex) BlitAndPresent(m_lastFrameTex.get(), m_contentW, m_contentH);
+                } catch (const winrt::hresult_error&) {
+                    // Keep the window usable if a driver cannot recreate this swap chain.
+                }
+            }
+        }
+        ::InvalidateRect(m_hwnd, nullptr, FALSE);
+    }
+}
+
+void PipWindow::PaintLayeredFrame(HWND window) {
+    PAINTSTRUCT paint{};
+    const auto dc = ::BeginPaint(window, &paint);
+    RECT client{};
+    ::GetClientRect(window, &client);
+    if (m_inlinePreviewVisible) {
+        ::EndPaint(window, &paint);
+        return;
+    }
+    if (m_annotationEngine.IsEmpty() && PaintScaledFrame(dc, client)) {
+        ::EndPaint(window, &paint);
+        return;
+    }
+    auto frame = GetLastFrameHdc();
+    if (frame.hdc && frame.hbmp && m_contentW && m_contentH) {
+        ::SetStretchBltMode(dc, HALFTONE);
+        ::StretchBlt(dc, 0, 0, client.right, client.bottom, frame.hdc, 0, 0, m_contentW, m_contentH, SRCCOPY);
+        if (!m_annotationEngine.IsEmpty()) {
+            Gdiplus::Graphics graphics(dc);
+            graphics.ScaleTransform(float(client.right) / m_contentW, float(client.bottom) / m_contentH);
+            m_annotationEngine.Draw(graphics, frame.hdc, 0, 0, m_contentW, m_contentH);
+            if (m_isEditing) {
+                const int radius = AnnotationEngine::HandleRadius(client, m_contentW, m_contentH, ::GetDpiForWindow(window));
+                m_annotationEngine.DrawSelection(graphics, radius);
+            }
+        }
+    } else {
+        ::FillRect(dc, &client, static_cast<HBRUSH>(::GetStockObject(BLACK_BRUSH)));
+    }
+    ::EndPaint(window, &paint);
+}
+
+bool PipWindow::ReturnToSource() {
+    if (!m_returnOnDoubleClick || !::IsWindow(m_sourceWindow)) return false;
+    const HWND root = ::GetAncestor(m_sourceWindow, GA_ROOT);
+    if (!root) return false;
+    if (::IsIconic(root)) ::ShowWindowAsync(root, SW_RESTORE);
+    ::SetForegroundWindow(root);
+    return true;
+}
+
+void PipWindow::PositionAtScreenCorner(int corner, RECT reference) {
+    if (corner < 1 || corner > 4) return;
+    MONITORINFO monitor{sizeof(monitor)};
+    RECT bounds{};
+    if (!::GetMonitorInfoW(::MonitorFromRect(&reference, MONITOR_DEFAULTTONEAREST), &monitor) ||
+        !::GetWindowRect(m_hwnd, &bounds)) return;
+    const auto& work = monitor.rcWork;
+    const int margin = ::MulDiv(12, ::GetDpiForWindow(m_hwnd), 96);
+    const int width = (std::min)(bounds.right - bounds.left, work.right - work.left - margin * 2);
+    const int height = (std::min)(bounds.bottom - bounds.top, work.bottom - work.top - margin * 2);
+    const double scale = (std::min)(double(width) / (bounds.right - bounds.left),
+                                    double(height) / (bounds.bottom - bounds.top));
+    if (scale <= 0) return;
+    const auto w = static_cast<int>((bounds.right - bounds.left) * scale);
+    const auto h = static_cast<int>((bounds.bottom - bounds.top) * scale);
+    const int x = corner % 2 ? work.left + margin : work.right - margin - w;
+    const int y = corner <= 2 ? work.bottom - margin - h : work.top + margin;
+    ::SetWindowPos(m_hwnd, nullptr, x, y, w, h, SWP_NOACTIVATE | SWP_NOZORDER);
+}
 
 void PipWindow::Show() {
     ::ShowWindow(m_hwnd, SW_SHOWNA);
@@ -210,70 +318,105 @@ void PipWindow::InitD3DOverlayPipeline() {
 }
 
 PipWindow::FrameHdcGuard PipWindow::GetLastFrameHdc() {
-    FrameHdcGuard guard;
-    if (m_contentW == 0 || m_contentH == 0) return guard;
+    FrameHdcGuard frame;
+    std::lock_guard lock(m_renderMutex);
+    if (!ReadFrameHdc(m_lastFrameTex.get(), m_contentW, m_contentH, m_stagingTex, frame)) frame = {};
+    return frame;
+}
 
-    auto dev = m_device->Device();
-    auto ctx = m_device->Context();
-
-    std::lock_guard lk(m_renderMutex);
-    if (!m_lastFrameTex) return guard;
-    D3D11_TEXTURE2D_DESC frameDesc{};
-    m_lastFrameTex->GetDesc(&frameDesc);
-
-    if (m_stagingTex) {
-        D3D11_TEXTURE2D_DESC sd{};
-        m_stagingTex->GetDesc(&sd);
-        if (sd.Width != frameDesc.Width || sd.Height != frameDesc.Height) {
-            m_stagingTex = nullptr;
-        }
+bool PipWindow::ReadFrameHdc(ID3D11Texture2D* texture, UINT width, UINT height,
+                             winrt::com_ptr<ID3D11Texture2D>& staging, FrameHdcGuard& frame) {
+    if (!texture || !width || !height) return false;
+    D3D11_TEXTURE2D_DESC desc{};
+    texture->GetDesc(&desc);
+    if (staging) {
+        D3D11_TEXTURE2D_DESC cached{};
+        staging->GetDesc(&cached);
+        if (cached.Width != desc.Width || cached.Height != desc.Height || cached.Format != desc.Format)
+            staging = nullptr;
     }
-    if (!m_stagingTex) {
-        D3D11_TEXTURE2D_DESC desc{};
-        m_lastFrameTex->GetDesc(&desc);
-        desc.Usage          = D3D11_USAGE_STAGING;
-        desc.BindFlags      = 0;
+    if (!staging) {
+        desc.Usage = D3D11_USAGE_STAGING;
+        desc.BindFlags = 0;
         desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-        desc.MiscFlags      = 0;
-        if (FAILED(dev->CreateTexture2D(&desc, nullptr, m_stagingTex.put()))) {
-            return guard;
-        }
+        desc.MiscFlags = 0;
+        if (FAILED(m_device->Device()->CreateTexture2D(&desc, nullptr, staging.put()))) return false;
     }
 
-    ctx->CopyResource(m_stagingTex.get(), m_lastFrameTex.get());
-
-    D3D11_MAPPED_SUBRESOURCE mapped{};
-    if (SUCCEEDED(ctx->Map(m_stagingTex.get(), 0, D3D11_MAP_READ, 0, &mapped))) {
+    if (!frame.bits) {
         BITMAPINFO bmi{};
-        bmi.bmiHeader.biSize        = sizeof(BITMAPINFOHEADER);
-        bmi.bmiHeader.biWidth       = static_cast<LONG>(m_contentW);
-        bmi.bmiHeader.biHeight      = -static_cast<LONG>(m_contentH); // Top-down
-        bmi.bmiHeader.biPlanes      = 1;
-        bmi.bmiHeader.biBitCount    = 32;
+        bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+        bmi.bmiHeader.biWidth = static_cast<LONG>(width);
+        bmi.bmiHeader.biHeight = -static_cast<LONG>(height);
+        bmi.bmiHeader.biPlanes = 1;
+        bmi.bmiHeader.biBitCount = 32;
         bmi.bmiHeader.biCompression = BI_RGB;
-
-        HDC hdcScreen = ::GetDC(nullptr);
-        guard.hdc  = ::CreateCompatibleDC(hdcScreen);
-        guard.hbmp = ::CreateDIBSection(guard.hdc, &bmi, DIB_RGB_COLORS, &guard.bits, nullptr, 0);
-        ::ReleaseDC(nullptr, hdcScreen);
-
-        if (guard.hdc && guard.hbmp && guard.bits) {
-            guard.oldBmp = ::SelectObject(guard.hdc, guard.hbmp);
-            const BYTE* src = static_cast<const BYTE*>(mapped.pData);
-            BYTE* dst = static_cast<BYTE*>(guard.bits);
-            const size_t rowBytes = static_cast<size_t>(m_contentW) * 4;
-            const size_t copyBytes = static_cast<size_t>((std::min)(m_contentW, frameDesc.Width)) * 4;
-            // The source may have shrunk while hidden. Keep the requested
-            // monitor canvas size without reading past the latest GPU frame.
-            memset(dst, 0, rowBytes * m_contentH);
-            for (UINT r = 0; r < (std::min)(m_contentH, frameDesc.Height); ++r) {
-                memcpy(dst + r * rowBytes, src + r * mapped.RowPitch, copyBytes);
-            }
+        frame.hdc = ::CreateCompatibleDC(nullptr);
+        if (frame.hdc) {
+            frame.hbmp = ::CreateDIBSection(frame.hdc, &bmi, DIB_RGB_COLORS, &frame.bits, nullptr, 0);
+            if (frame.hbmp) frame.oldBmp = ::SelectObject(frame.hdc, frame.hbmp);
         }
-        ctx->Unmap(m_stagingTex.get(), 0);
+        if (!frame.bits || !frame.oldBmp || frame.oldBmp == HGDI_ERROR) {
+            frame.oldBmp = nullptr;
+            frame = {};
+            return false;
+        }
     }
 
-    return guard;
+    ::GdiFlush(); // A previous BitBlt can still be reading the reused DIB.
+    auto ctx = m_device->Context();
+    ctx->CopyResource(staging.get(), texture);
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    if (FAILED(ctx->Map(staging.get(), 0, D3D11_MAP_READ, 0, &mapped))) return false;
+    auto* destination = static_cast<BYTE*>(frame.bits);
+    const auto* source = static_cast<const BYTE*>(mapped.pData);
+    const size_t rowBytes = size_t(width) * 4;
+    const size_t copyBytes = size_t((std::min)(width, desc.Width)) * 4;
+    const UINT rows = (std::min)(height, desc.Height);
+    for (UINT row = 0; row < rows; ++row) {
+        auto* output = destination + row * rowBytes;
+        memcpy(output, source + row * mapped.RowPitch, copyBytes);
+        if (copyBytes < rowBytes) memset(output + copyBytes, 0, rowBytes - copyBytes);
+    }
+    if (rows < height) memset(destination + rows * rowBytes, 0, (height - rows) * rowBytes);
+    ctx->Unmap(staging.get(), 0);
+    return true;
+}
+
+bool PipWindow::PaintScaledFrame(HDC target, RECT client) {
+    const SIZE size{client.right, client.bottom};
+    if (size.cx <= 0 || size.cy <= 0) return false;
+    std::lock_guard lock(m_renderMutex);
+    if (!m_lastFrameTex || !m_vs || !m_ps || !m_sampler) return false;
+    D3D11_TEXTURE2D_DESC source{};
+    m_lastFrameTex->GetDesc(&source);
+    // Keep the original canvas and black padding if the capture has shrunk.
+    if (source.Width != m_contentW || source.Height != m_contentH) return false;
+
+    auto* readback = m_lastFrameTex.get();
+    if (UINT(size.cx) != source.Width || UINT(size.cy) != source.Height) {
+        auto* device = m_device->Device();
+        if (!m_frameView &&
+            FAILED(device->CreateShaderResourceView(m_lastFrameTex.get(), nullptr, m_frameView.put()))) return false;
+        if (!m_scaledView || size.cx != m_scaledSize.cx || size.cy != m_scaledSize.cy) {
+            m_scaledTarget = nullptr;
+            m_scaledView = nullptr;
+            auto desc = source;
+            desc.Width = size.cx;
+            desc.Height = size.cy;
+            desc.BindFlags = D3D11_BIND_RENDER_TARGET;
+            if (FAILED(device->CreateTexture2D(&desc, nullptr, m_scaledTarget.put())) ||
+                FAILED(device->CreateRenderTargetView(m_scaledTarget.get(), nullptr, m_scaledView.put()))) return false;
+        }
+        DrawTexture(m_scaledView.get(), m_frameView.get(), nullptr, size.cx, size.cy);
+        readback = m_scaledTarget.get();
+    }
+    if (size.cx != m_scaledSize.cx || size.cy != m_scaledSize.cy) {
+        m_scaledFrame = {};
+        m_scaledSize = size;
+    }
+    if (!ReadFrameHdc(readback, size.cx, size.cy, m_scaledStaging, m_scaledFrame)) return false;
+    return ::BitBlt(target, 0, 0, size.cx, size.cy, m_scaledFrame.hdc, 0, 0, SRCCOPY) != FALSE;
 }
 
 void PipWindow::UpdateOverlayFromEngine() {
@@ -321,9 +464,8 @@ void PipWindow::UpdateOverlayFromEngine() {
     }
 
     // Re-present on last known frame if available
-    if (m_lastFrameTex) {
-        BlitAndPresent(m_lastFrameTex.get(), m_contentW, m_contentH);
-    }
+    if (m_layerCompatible) ::InvalidateRect(m_hwnd, nullptr, FALSE);
+    else if (m_lastFrameTex) BlitAndPresent(m_lastFrameTex.get(), m_contentW, m_contentH);
 }
 
 void PipWindow::BlitAndPresent(ID3D11Texture2D* frameTex, UINT w, UINT h) {
@@ -355,53 +497,54 @@ void PipWindow::BlitAndPresent(ID3D11Texture2D* frameTex, UINT w, UINT h) {
         m_device->Context()->CopySubresourceRegion(backBuf.get(), 0, 0, 0, 0, frameTex, 0, &box);
     }
 
-    // Blend annotation overlay on top if present
+    // Blend annotation overlay on top if present.
     if (m_overlaySRV && m_vs && m_ps) {
         winrt::com_ptr<ID3D11RenderTargetView> rtv;
-        if (SUCCEEDED(m_device->Device()->CreateRenderTargetView(backBuf.get(), nullptr, rtv.put()))) {
-            auto ctx = m_device->Context();
-            ID3D11RenderTargetView* rtvs[] = { rtv.get() };
-            ctx->OMSetRenderTargets(1, rtvs, nullptr);
-            ctx->OMSetBlendState(m_blendState.get(), nullptr, 0xffffffff);
-
-            D3D11_VIEWPORT vp{ 0.0f, 0.0f, static_cast<float>(bbDesc.Width), static_cast<float>(bbDesc.Height), 0.0f, 1.0f };
-            ctx->RSSetViewports(1, &vp);
-
-            ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-            ctx->VSSetShader(m_vs.get(), nullptr, 0);
-            ctx->PSSetShader(m_ps.get(), nullptr, 0);
-
-            ID3D11ShaderResourceView* srvs[] = { m_overlaySRV.get() };
-            ctx->PSSetShaderResources(0, 1, srvs);
-            ID3D11SamplerState* samps[] = { m_sampler.get() };
-            ctx->PSSetSamplers(0, 1, samps);
-
-            ctx->Draw(3, 0);
-
-            ID3D11ShaderResourceView* nullSRV[] = { nullptr };
-            ctx->PSSetShaderResources(0, 1, nullSRV);
-            ID3D11RenderTargetView* nullRTV[] = { nullptr };
-            ctx->OMSetRenderTargets(1, nullRTV, nullptr);
-        }
+        if (SUCCEEDED(m_device->Device()->CreateRenderTargetView(backBuf.get(), nullptr, rtv.put())))
+            DrawTexture(rtv.get(), m_overlaySRV.get(), m_blendState.get(), bbDesc.Width, bbDesc.Height);
     }
-
     m_swapChain->Present(1, 0);
 }
 
-// ---------------------------------------------------------------------------
-// Frame rendering (called from CaptureSession's thread-pool thread)
-// ---------------------------------------------------------------------------
+void PipWindow::DrawTexture(ID3D11RenderTargetView* target, ID3D11ShaderResourceView* source,
+                            ID3D11BlendState* blend, UINT width, UINT height) {
+    struct ContextGuard {
+        ID3D11Multithread* threading;
+        explicit ContextGuard(ID3D11Multithread* value) : threading(value) { threading->Enter(); }
+        ~ContextGuard() { threading->Leave(); }
+    } guard(m_device->ContextThreading());
+    auto* ctx = m_device->Context();
+    ctx->OMSetRenderTargets(1, &target, nullptr);
+    ctx->OMSetBlendState(blend, nullptr, 0xffffffff);
+    const D3D11_VIEWPORT viewport{0, 0, float(width), float(height), 0, 1};
+    ctx->RSSetViewports(1, &viewport);
+    ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    ctx->VSSetShader(m_vs.get(), nullptr, 0);
+    ctx->PSSetShader(m_ps.get(), nullptr, 0);
+    ctx->PSSetShaderResources(0, 1, &source);
+    auto* sampler = m_sampler.get();
+    ctx->PSSetSamplers(0, 1, &sampler);
+    ctx->Draw(3, 0);
+    ID3D11ShaderResourceView* nullSource{};
+    ctx->PSSetShaderResources(0, 1, &nullSource);
+    ctx->OMSetRenderTargets(0, nullptr, nullptr);
+}
+
+// Called from the capture session's frame callback.
 
 void PipWindow::RenderFrame(ID3D11Texture2D* croppedTexture, UINT w, UINT h) {
     std::lock_guard lk(m_renderMutex);
-    if (!m_swapChain || !::IsWindowVisible(m_hwnd) || ::IsIconic(m_hwnd)) return;
+    if ((!m_swapChain && !m_layerCompatible) || !::IsWindowVisible(m_hwnd) || ::IsIconic(m_hwnd)) return;
     if (m_waitingFrame.exchange(false)) ::PostMessageW(m_hwnd, kFreshFrameMessage, 0, 0);
 
     // Cache latest frame
     if (m_lastFrameTex) {
         D3D11_TEXTURE2D_DESC cached{}, input{};
         m_lastFrameTex->GetDesc(&cached); croppedTexture->GetDesc(&input);
-        if (cached.Width != input.Width || cached.Height != input.Height) m_lastFrameTex = nullptr;
+        if (cached.Width != input.Width || cached.Height != input.Height) {
+            m_lastFrameTex = nullptr;
+            m_frameView = nullptr;
+        }
     }
     if (!m_lastFrameTex) {
         D3D11_TEXTURE2D_DESC d{};
@@ -414,7 +557,13 @@ void PipWindow::RenderFrame(ID3D11Texture2D* croppedTexture, UINT w, UINT h) {
         m_device->Context()->CopyResource(m_lastFrameTex.get(), croppedTexture);
     }
 
-    BlitAndPresent(croppedTexture, w, h);
+    if (m_layerCompatible) {
+        const auto now = ::GetTickCount64();
+        if (!m_inlinePreviewVisible && now - m_lastLayeredPaint >= 15) {
+            m_lastLayeredPaint = now;
+            ::InvalidateRect(m_hwnd, nullptr, FALSE);
+        }
+    } else BlitAndPresent(croppedTexture, w, h);
 }
 
 // ---------------------------------------------------------------------------
@@ -474,8 +623,11 @@ LRESULT CALLBACK PipWindow::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 LRESULT PipWindow::HandleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
     case WM_DRAWITEM:
-        if (lp && PaintFloatingAction(*reinterpret_cast<const DRAWITEMSTRUCT*>(lp), m_quickButtons, m_palette))
-            return TRUE;
+        if (lp) {
+            const auto& item = *reinterpret_cast<const DRAWITEMSTRUCT*>(lp);
+            if (PaintFloatingAction(item, m_quickButtons, m_palette) ||
+                m_previewButtons.Paint(item, m_imageActions, m_palette)) return TRUE;
+        }
         break;
 
     case WM_GETOBJECT:
@@ -504,6 +656,17 @@ LRESULT PipWindow::HandleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_DPICHANGED:
         LayoutQuickActions();
         if (m_visualStyle) m_visualStyle->Sync();
+        break;
+    case WM_PAINT:
+        if (m_layerCompatible) { PaintLayeredFrame(hwnd); return 0; }
+        break;
+    case WM_CTLCOLORSTATIC:
+        if (reinterpret_cast<HWND>(lp) == m_captureStatus) {
+            const auto dc = reinterpret_cast<HDC>(wp);
+            ::SetTextColor(dc, m_palette.text);
+            ::SetBkColor(dc, m_palette.panel);
+            return reinterpret_cast<LRESULT>(desktop_style::detail::Brush(dc, m_palette.panel));
+        }
         break;
     case kFreshFrameMessage:
         if (!m_waitingFrame.load() && m_captureStatus) ::ShowWindow(m_captureStatus, SW_HIDE);
@@ -614,7 +777,7 @@ LRESULT PipWindow::HandleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 
     case WM_NCLBUTTONDBLCLK:
         if (wp == HTCAPTION) {
-            EnterEditMode();
+            if (!ReturnToSource()) EnterEditMode();
             return 0;
         }
         break;
@@ -649,7 +812,7 @@ LRESULT PipWindow::HandleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 
     case WM_LBUTTONDBLCLK:
         if (!m_isEditing) {
-            EnterEditMode();
+            if (!ReturnToSource()) EnterEditMode();
             return 0;
         } else {
             const POINT client{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
@@ -796,6 +959,11 @@ LRESULT PipWindow::HandleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         break;
 
     case WM_COMMAND:
+        if (LOWORD(wp) >= FloatingPreviewButtons::CommandBase && LOWORD(wp) < FloatingPreviewButtons::CommandBase + 64) {
+            const size_t index = LOWORD(wp) - FloatingPreviewButtons::CommandBase;
+            if (index < m_imageActions.size() && m_imageActions[index].preview) RunImageAction(index);
+            return 0;
+        }
         switch (LOWORD(wp)) {
         case kPipQuickEditId: EnterEditMode(); return 0;
         case kPipQuickImageActionId: RunQuickImageAction(); return 0;
@@ -814,6 +982,7 @@ LRESULT PipWindow::HandleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         if (m_isEditing) {
             BuildToolbar(rc.right, rc.bottom);
         }
+        m_imagePreview.Layout(rc);
         LayoutQuickActions();
         return 0;
     }
@@ -850,29 +1019,32 @@ LRESULT PipWindow::HandleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 
 void PipWindow::ShowContextMenu(int screenX, int screenY) {
     m_menuActive = true; if (m_visibilityRefresh) m_visibilityRefresh();
-    HMENU hMenu = ::CreatePopupMenu();
-    ::InsertMenuW(hMenu, 0, MF_BYPOSITION | MF_STRING, 301, UiText(L"Edit annotations", L"编辑标注"));     // ✎ 标注编辑
-    ::InsertMenuW(hMenu, 1, MF_BYPOSITION | MF_SEPARATOR, 0, nullptr);
-    int position = 2;
+    m_quickTooltip.Hide();
+    ToolbarMenu menu(::GetDpiForWindow(m_hwnd));
+    menu.Add(301, UiText(L"Edit annotations", L"编辑标注"));
+    if (m_editor) menu.Add(303, UiText(L"Crop or cut strips in current frame", L"裁剪或切除当前帧的区段"));
+    if (!m_imageActions.empty()) {
+        menu.Separator();
+        for (size_t index = 0; index < m_imageActions.size() && index < 100; ++index) {
+            const auto& action = m_imageActions[index];
+            menu.Add(320 + static_cast<UINT>(index), action.label, m_imagePreview.ShowsAction(action));
+        }
+    }
     if (m_getHideOverride && m_setHideOverride) {
+        menu.Separator();
         const auto selected = m_getHideOverride();
-        const wchar_t* labels[] = {UiText(L"Auto-hide · Follow settings", L"自动隐藏 · 跟随设置"), UiText(L"Auto-hide · On for this window", L"自动隐藏 · 此窗口开启"), UiText(L"Auto-hide · Off for this window", L"自动隐藏 · 此窗口关闭")};
-        for (int i = 0; i < 3; ++i) ::InsertMenuW(hMenu, position++, MF_BYPOSITION | MF_STRING |
-            (static_cast<int>(selected) == i ? MF_CHECKED : 0), 310 + i, labels[i]);
-        ::InsertMenuW(hMenu, position++, MF_BYPOSITION | MF_SEPARATOR, 0, nullptr);
+        const wchar_t* labels[] = {
+            UiText(L"Auto-hide · Follow settings", L"自动隐藏 · 跟随设置"),
+            UiText(L"Auto-hide · On for this window", L"自动隐藏 · 此窗口开启"),
+            UiText(L"Auto-hide · Off for this window", L"自动隐藏 · 此窗口关闭")
+        };
+        for (int i = 0; i < 3; ++i) menu.Add(310 + i, labels[i], static_cast<int>(selected) == i);
     }
-    if (m_editor) ::InsertMenuW(hMenu, position++, MF_BYPOSITION | MF_STRING, 303, UiText(L"Crop or cut strips in current frame", L"裁剪或切除当前帧的区段"));
-    for (size_t index = 0; index < m_imageActions.size() && index < 100; ++index) {
-        const std::wstring item = m_imageActions[index].label;
-        ::InsertMenuW(hMenu, position++, MF_BYPOSITION | MF_STRING, 320 + static_cast<UINT>(index), item.c_str());
-    }
-    if (!m_imageActions.empty()) ::InsertMenuW(hMenu, position++, MF_BYPOSITION | MF_SEPARATOR, 0, nullptr);
-    ::InsertMenuW(hMenu, position++, MF_BYPOSITION | MF_STRING, 308, UiText(L"Minimize", L"最小化"));
-    ::InsertMenuW(hMenu, position, MF_BYPOSITION | MF_STRING, 302, UiText(L"Close", L"关闭"));            // ✕ 关闭
-
+    menu.Separator();
+    menu.Add(308, UiText(L"Minimize", L"最小化"));
+    menu.Add(302, UiText(L"Close", L"关闭"));
     ::SetForegroundWindow(m_hwnd);
-    int cmd = ::TrackPopupMenu(hMenu, TPM_RETURNCMD | TPM_NONOTIFY, screenX, screenY, 0, m_hwnd, nullptr);
-    ::DestroyMenu(hMenu);
+    const int cmd = menu.ShowAtScreen(m_hwnd, {screenX, screenY, screenX + 1, screenY + 1});
     m_menuActive = false;
     if (cmd >= 310 && cmd <= 312 && m_setHideOverride) m_setHideOverride(static_cast<MonitorHideOverride>(cmd - 310));
     if (m_visibilityRefresh) m_visibilityRefresh();
@@ -929,6 +1101,7 @@ void PipWindow::OpenStructureEditor() {
 // ---------------------------------------------------------------------------
 
 void PipWindow::EnterEditMode() {
+    m_imagePreview.Clear();
     ShowQuickActions(false);
     m_isEditing = true;
     if (m_visibilityRefresh) m_visibilityRefresh();
@@ -946,7 +1119,7 @@ void PipWindow::CreateQuickActions(HWND parent) {
     m_quickFont = ::CreateFontW(-::MulDiv(16, ::GetDpiForWindow(parent), 96), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
         DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
         CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
-    const wchar_t* labels[] = {UiText(L"Edit", L"编辑"), UiText(L"Image actions", L"图片操作"),
+    const wchar_t* labels[] = {UiText(L"Edit", L"编辑"), UiText(L"More actions", L"更多操作"),
                                UiText(L"Minimize", L"最小化"), UiText(L"Close", L"关闭")};
     const int ids[] = { kPipQuickEditId, kPipQuickImageActionId, kPipQuickMinimizeId, kPipQuickCloseId };
     for (size_t index = 0; index < 4; ++index) {
@@ -962,17 +1135,19 @@ void PipWindow::CreateQuickActions(HWND parent) {
                 !::SetLayeredWindowAttributes(m_quickButtons[index], 0, DesktopHighContrast() ? 255 : 235, LWA_ALPHA))
                 ::SetWindowLongPtrW(m_quickButtons[index], GWL_EXSTYLE, 0);
             if (m_quickFont) ::SendMessageW(m_quickButtons[index], WM_SETFONT, reinterpret_cast<WPARAM>(m_quickFont), TRUE);
+            m_quickTooltip.Add(parent, m_quickButtons[index], {}, labels[index], true);
         }
     }
+    m_previewButtons.Create(parent, m_imageActions);
     LayoutQuickActions();
 }
 
 void PipWindow::LayoutQuickActions() {
-    if (m_hwnd && !LayoutFloatingActions(m_hwnd, m_quickButtons, !m_imageActions.empty()))
-        ShowQuickActions(false);
+    if (m_quickActionsVisible) ShowQuickActions(true);
 }
 
 bool PipWindow::IsQuickActionPoint(POINT clientPoint) const {
+    if (m_previewButtons.Contains(clientPoint, m_hwnd)) return true;
     for (HWND button : m_quickButtons) {
         if (!button || !::IsWindowVisible(button)) continue;
         RECT rect{}; ::GetWindowRect(button, &rect);
@@ -983,28 +1158,35 @@ bool PipWindow::IsQuickActionPoint(POINT clientPoint) const {
 }
 
 void PipWindow::ShowQuickActions(bool show) {
-    if (m_isEditing || (show && !LayoutFloatingActions(m_hwnd, m_quickButtons, !m_imageActions.empty())))
-        show = false;
-    bool visibilityMatches = m_quickActionsVisible == show;
-    for (size_t i = 0; i < std::size(m_quickButtons); ++i)
-        if (m_quickButtons[i] && (::IsWindowVisible(m_quickButtons[i]) != FALSE) !=
-            (show && (i != 1 || !m_imageActions.empty()))) visibilityMatches = false;
-    if (visibilityMatches) return;
-    m_quickActionsVisible = show;
-    for (size_t i = 0; i < std::size(m_quickButtons); ++i) if (m_quickButtons[i])
-        ::ShowWindow(m_quickButtons[i], show && (i != 1 || !m_imageActions.empty()) ? SW_SHOWNOACTIVATE : SW_HIDE);
-    if (show) ::SetTimer(m_hwnd, kPipQuickHideTimer, 120, nullptr);
+    const auto layout = show && !m_isEditing
+        ? LayoutFloatingActions(m_hwnd, m_quickButtons, !m_imageActions.empty(), m_previewButtons)
+        : FloatingActionLayout::Hidden;
+    m_quickActionsOverflow = layout == FloatingActionLayout::Overflow;
+    ShowFloatingActions(m_quickButtons, m_previewButtons, layout, !m_imageActions.empty());
+    const bool visible = layout != FloatingActionLayout::Hidden;
+    if (m_quickActionsVisible == visible) return;
+    m_quickActionsVisible = visible;
+    if (visible) ::SetTimer(m_hwnd, kPipQuickHideTimer, 120, nullptr);
     else if (m_hwnd) ::KillTimer(m_hwnd, kPipQuickHideTimer);
 }
 
 void PipWindow::RunQuickImageAction() {
-    const auto index = ChooseImageAction(m_hwnd, m_imageActions);
+    RECT anchor{};
+    ::GetWindowRect(m_quickButtons[1], &anchor);
+    m_quickTooltip.Hide();
+    if (m_quickActionsOverflow) {
+        ShowContextMenu(anchor.left, anchor.bottom);
+        return;
+    }
+    const auto index = ChooseImageAction(m_hwnd, m_imageActions, anchor);
     if (index) RunImageAction(*index);
 }
 
 void PipWindow::RunImageAction(size_t index) {
-    if (index >= m_imageActions.size() || !m_imageActions[index].invoke) return;
+    if (index >= m_imageActions.size()) return;
     const auto& action = m_imageActions[index];
+    if (m_imagePreview.HasAction(action)) { m_imagePreview.Clear(); return; }
+    if (!action.invoke && !action.preview) return;
     FrameHdcGuard frame = GetLastFrameHdc();
     if (!frame.hbmp) {
         ::MessageBoxW(m_hwnd, UiText(L"Waiting for the first frame. Try again shortly.", L"正在等待首帧，请稍后重试。"),
@@ -1019,7 +1201,11 @@ void PipWindow::RunImageAction(size_t index) {
     }
     RECT region{};
     ::GetWindowRect(m_hwnd, &region);
-    action.invoke(frame.hbmp, static_cast<int>(m_contentW), static_cast<int>(m_contentH), region, m_hwnd);
+    if (action.preview) {
+        RECT client{};
+        ::GetClientRect(m_hwnd, &client);
+        m_imagePreview.Toggle(action, m_hwnd, client, frame.hbmp, region);
+    } else action.invoke(frame.hbmp, static_cast<int>(m_contentW), static_cast<int>(m_contentH), region, m_hwnd);
 }
 
 void PipWindow::FinishEdit(bool apply) {
@@ -1101,7 +1287,7 @@ void PipWindow::OnLButtonDown(int x, int y) {
         OpenTextEdit({x, y}, image);
     } else if (m_annotationEngine.GetTool() != ToolType::None) {
         m_isDrawing = true;
-        m_annotationEngine.OnMouseDown(image);
+        BeginAnnotation(m_annotationEngine, image);
         ::SetCapture(m_hwnd);
     }
     UpdateOverlayFromEngine();

@@ -1,5 +1,5 @@
 #pragma once
-#include "nskry_desktop_style.h"
+#include "nskry_native_controls.h"
 #include <commctrl.h>
 
 namespace nskry::plugin_ui {
@@ -34,6 +34,33 @@ inline HFONT CreateMessageFont(HWND window) {
     return ::SystemParametersInfoForDpi(SPI_GETNONCLIENTMETRICS, sizeof(metrics), &metrics, 0, dpi ? dpi : 96)
         ? ::CreateFontIndirectW(&metrics.lfMessageFont) : nullptr;
 }
+inline void UseMessageFont(HWND window);
+
+inline LRESULT CALLBACK FontProc(HWND w, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR id, DWORD_PTR data) {
+    if (msg == WM_NCDESTROY) {
+        ::RemoveWindowSubclass(w, FontProc, id);
+        ::DeleteObject(reinterpret_cast<HFONT>(data));
+    } else if (msg == WM_DPICHANGED) {
+        UseMessageFont(w);
+    }
+    return ::DefSubclassProc(w, msg, wp, lp);
+}
+
+inline void UseMessageFont(HWND window) {
+    constexpr UINT_PTR id = 0x199;
+    const auto font = CreateMessageFont(window);
+    if (!font) return;
+    DWORD_PTR previous{};
+    ::GetWindowSubclass(window, FontProc, id, &previous);
+    if (!::SetWindowSubclass(window, FontProc, id, reinterpret_cast<DWORD_PTR>(font))) {
+        ::DeleteObject(font);
+        return;
+    }
+    for (auto w = ::GetWindow(window, GW_CHILD); w; w = ::GetWindow(w, GW_HWNDNEXT))
+        ::SendMessageW(w, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
+    if (previous) ::DeleteObject(reinterpret_cast<HFONT>(previous));
+}
+
 inline LRESULT CALLBACK TabRelay(HWND window, UINT message, WPARAM key, LPARAM data,
                                  UINT_PTR id, DWORD_PTR dialog) {
     if (message == WM_KEYDOWN && key == VK_TAB && ::GetKeyState(VK_CONTROL) >= 0) {

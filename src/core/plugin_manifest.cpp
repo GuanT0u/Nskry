@@ -70,6 +70,8 @@ bool PluginManifest::LoadFromFile(const std::wstring& path, PluginManifest& mani
              (!extensions->GetUnsigned(L"ocr_layout", result.ocrLayoutApi) || result.ocrLayoutApi != 1)) ||
             (extensions->Find(L"ocr_layout_client") &&
              (!extensions->GetUnsigned(L"ocr_layout_client", result.ocrLayoutClientApi) || result.ocrLayoutClientApi != 1)) ||
+            (extensions->Find(L"image_preview") &&
+             (!extensions->GetUnsigned(L"image_preview", result.imagePreviewApi) || result.imagePreviewApi != 1)) ||
             (extensions->Find(L"image_recognition") &&
              (!extensions->GetUnsigned(L"image_recognition", result.imageRecognitionApi) || result.imageRecognitionApi != 1)) ||
             (extensions->Find(L"image_recognition_client") &&
@@ -216,6 +218,12 @@ bool PluginManifest::LoadFromFile(const std::wstring& path, PluginManifest& mani
             else if(scope==L"hold")row.kind=input::Kind::Hold;
             else if(scope==L"wheel")row.kind=input::Kind::Wheel;
             else {SetError(error,L"Capture shortcuts must target launch or a declared capture action.");return false;}
+            if (const auto* load=value.Find(L"load_on_command")) {
+                if (!row.pluginCommand || !load->AsBool()) {
+                    SetError(error,L"load_on_command requires a command shortcut and a boolean."); return false;
+                }
+                row.loadForCommand=*load->AsBool();
+            }
             if(const auto* jump=value.Find(L"general_jump")) {
                 if(!jump->AsBool()) {SetError(error,L"general_jump must be boolean.");return false;}
                 row.generalJump=*jump->AsBool();

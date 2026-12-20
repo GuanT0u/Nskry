@@ -36,6 +36,9 @@ void ConfigureFixtureInput(const NskryInputConfigV1* config) {
 }
 extern "C" {
 NSKRY_API const NskryPluginInfo* NSKRY_CALL nskry_plugin_info() { return &info; }
+__declspec(dllexport) void NSKRY_CALL nskry_test_skip_graphics() {
+    info.caps |= NSKRY_CAP_NO_HOST_D3D;
+}
 NSKRY_API int32_t NSKRY_CALL nskry_plugin_init(const NskryHostContext* ctx) {
     initThread = GetCurrentThreadId();
     initDevice = ctx->d3dDevice;

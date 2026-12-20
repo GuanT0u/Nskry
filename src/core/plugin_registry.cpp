@@ -97,6 +97,8 @@ bool PluginRegistry::LoadRegistryFile() {
             complete = false;
             continue;
         }
+        // A pending update replaces the directory before Load() refreshes the registry.
+        if (manifest.version != version) complete = false;
         PluginRecord record;
         record.manifest = std::move(manifest);
         record.installPath = installPath;

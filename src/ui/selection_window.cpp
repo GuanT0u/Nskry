@@ -2,9 +2,15 @@
 #include "ui/selection_window.h"
 #include "interop/window_enumerator.h"
 #include "ui/precision_loupe.h"
+#include "ui/snap_backdrop.h"
+#include "ui/selection_aspect.h"
+#include "ui/resources/resource.h"
+#include <commdlg.h>
 #include "ui/interaction_visuals.h"
 #include "ui/toolbar_layout.h"
 #include "ui/rounded_panel.h"
+#include "ui/toolbar_menu.h"
+#include "ui/desktop_dialog_style.h"
 #include "ui/plugin_toolbar_icon.h"
 #include "ui/ui_preferences.h"
 #include "nskry_adjacent_preview.h"
@@ -15,6 +21,9 @@
 #pragma comment(lib, "msimg32.lib")
 
 namespace nskry {
+namespace { constexpr UINT_PTR WindowBackdropTimer = 19;
+constexpr UINT_PTR SnapTimer = 20;
+constexpr UINT WindowBackdropDelayMs = 35; }
 
 // ============================================================================
 // Construction
@@ -25,6 +34,7 @@ SelectionWindow::SelectionWindow(CompletionCallback onComplete, std::vector<Plug
     : m_directAction(direct),m_directPlugin(std::move(directPlugin)),m_directActionId(std::move(directActionId)),
       m_onComplete(std::move(onComplete)),m_pluginActions(std::move(pluginActions))
 {
+    m_preferences = SettingsManager::Instance().Capture();
     m_windows = WindowEnumerator::GetAllVisibleWindows();
 
     m_vX = ::GetSystemMetrics(SM_XVIRTUALSCREEN);
@@ -76,13 +86,14 @@ void SelectionWindow::TakeSnapshot() {
     ::SelectObject(m_hdcSnapshot, m_bmpSnapshot);
     ::BitBlt(m_hdcSnapshot, 0, 0, m_vW, m_vH, hdcScreen, m_vX, m_vY, SRCCOPY);
 
-    m_hdcBlack = ::CreateCompatibleDC(hdcScreen);
-    m_bmpBlack = ::CreateCompatibleBitmap(hdcScreen, m_vW, m_vH);
-    ::SelectObject(m_hdcBlack, m_bmpBlack);
+    m_hdcDimmed = ::CreateCompatibleDC(hdcScreen);
+    m_bmpDimmed = ::CreateCompatibleBitmap(hdcScreen, m_vW, m_vH);
+    ::SelectObject(m_hdcDimmed, m_bmpDimmed);
     RECT r{ 0, 0, m_vW, m_vH };
-    HBRUSH blackBrush = ::CreateSolidBrush(RGB(0, 0, 0));
-    ::FillRect(m_hdcBlack, &r, blackBrush);
-    ::DeleteObject(blackBrush);
+    // The snapshot is immutable. Blend it once rather than on every animation frame.
+    ::FillRect(m_hdcDimmed, &r, static_cast<HBRUSH>(::GetStockObject(BLACK_BRUSH)));
+    BLENDFUNCTION mask{AC_SRC_OVER, 0, 135, 0};
+    ::AlphaBlend(m_hdcDimmed, 0, 0, m_vW, m_vH, m_hdcSnapshot, 0, 0, m_vW, m_vH, mask);
 
     m_hdcBack = ::CreateCompatibleDC(hdcScreen);
     m_bmpBack = ::CreateCompatibleBitmap(hdcScreen, m_vW, m_vH);
@@ -94,14 +105,19 @@ void SelectionWindow::TakeSnapshot() {
 void SelectionWindow::CleanupGdi() {
     if (m_hdcSnapshot) { ::DeleteDC(m_hdcSnapshot); m_hdcSnapshot = nullptr; }
     if (m_bmpSnapshot) { ::DeleteObject(m_bmpSnapshot); m_bmpSnapshot = nullptr; }
-    if (m_hdcBlack)    { ::DeleteDC(m_hdcBlack); m_hdcBlack = nullptr; }
-    if (m_bmpBlack)    { ::DeleteObject(m_bmpBlack); m_bmpBlack = nullptr; }
+    if (m_hdcDimmed)    { ::DeleteDC(m_hdcDimmed); m_hdcDimmed = nullptr; }
+    if (m_bmpDimmed)    { ::DeleteObject(m_bmpDimmed); m_bmpDimmed = nullptr; }
     if (m_hdcBack)     { ::DeleteDC(m_hdcBack); m_hdcBack = nullptr; }
     if (m_bmpBack)     { ::DeleteObject(m_bmpBack); m_bmpBack = nullptr; }
 }
 
 void SelectionWindow::Show() {
     if (m_hwnd) {
+        POINT point{};
+        if (::GetCursorPos(&point)) {
+            m_pointer = {point.x - m_vX, point.y - m_vY};
+            UpdateSnap(point);
+        }
         ::SetWindowPos(m_hwnd, HWND_TOPMOST, m_vX, m_vY, m_vW, m_vH, SWP_SHOWWINDOW);
         ::ShowWindow(m_hwnd, SW_SHOWNA);
         ::UpdateWindow(m_hwnd);
@@ -161,12 +177,49 @@ LRESULT SelectionWindow::HandleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
         if (m_mosaicSlider.Read(lp, m_annotationEngine)) return 0;
         break;
     case WM_NCDESTROY:
+        StopSnapTransition();
         m_toolbarTooltip.Reset();
         m_accessibleToolbar.Detach();
         ::SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
         break;
     case WM_MOUSEMOVE:   OnMouseMove(GET_X_LPARAM(lp), GET_Y_LPARAM(lp)); return 0;
+    case WM_TIMER:
+        if (wp == SnapTimer) {
+            if (m_state != State::Hovering || !m_snapTransition.running ||
+                ::GetTickCount64() - m_snapTransition.started >= SnapTransition::DurationMs)
+                StopSnapTransition();
+            ::InvalidateRect(hwnd, nullptr, FALSE);
+            return 0;
+        }
+        if (wp == WindowBackdropTimer) {
+            if (m_state == State::Dragging) {
+                ::KillTimer(hwnd, WindowBackdropTimer);
+                return 0;
+            }
+            RefreshWindowBackdrop();
+            ::InvalidateRect(hwnd, nullptr, FALSE);
+            return 0;
+        }
+        if (wp == 18) {
+            ::KillTimer(hwnd, 18);
+            m_ratioDial = false;
+            ::InvalidateRect(hwnd, nullptr, FALSE);
+            return 0;
+        }
+        if (wp == 17 && m_state == State::Hovering) {
+            UpdateSnap({m_pointer.x + m_vX, m_pointer.y + m_vY});
+            ::InvalidateRect(hwnd, nullptr, FALSE);
+            return 0;
+        }
+        break;
     case WM_MOUSEWHEEL:
+        if ((GET_KEYSTATE_WPARAM(wp) & MK_CONTROL) && !m_previewPending && !m_previewBitmap &&
+            (m_state == State::Hovering || m_state == State::Dragging || m_state == State::Selected || m_state == State::Adjusting)) {
+            ScrollRatio(GET_WHEEL_DELTA_WPARAM(wp));
+            return 0;
+        }
+        if (m_state == State::Hovering && ScrollElement(GET_WHEEL_DELTA_WPARAM(wp))) return 0;
+        [[fallthrough]];
     case WM_MOUSEHWHEEL:
         if (!::IsRectEmpty(&m_previewViewport)) {
             POINT point{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
@@ -243,6 +296,7 @@ LRESULT SelectionWindow::HandleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
             ScrollPreview(wp == VK_NEXT ? page : -page, false);
             return 0;
         }
+        if (NudgeSelection(wp)) return 0;
         if (m_state == State::Annotating && HandleShapeConstraintKey(m_annotationEngine, UINT(wp), true)) {
             ::InvalidateRect(hwnd, nullptr, FALSE);
             return 0;
@@ -393,37 +447,477 @@ void SelectionWindow::UpdateCursor(HitZone zone) {
 // Mouse handling
 // ============================================================================
 
-void SelectionWindow::OnMouseMove(int x, int y) {
-    if (m_state == State::Hovering) {
-        int sx = x + m_vX, sy = y + m_vY;
-        POINT pt{ sx, sy };
-        bool found = false;
-
-        for (const auto& wi : m_windows) {
-            if (wi.contains(pt)) {
-                if (m_targetHwnd != wi.hwnd) {
-                    m_targetHwnd   = wi.hwnd;
-                    m_targetBounds = wi.bounds;
-                    m_hoveredRect  = wi.bounds;
-                    ::OffsetRect(&m_hoveredRect, -m_vX, -m_vY);
-                    ::InvalidateRect(m_hwnd, nullptr, FALSE);
-                }
-                found = true;
-                break;
-            }
+namespace {
+INT_PTR CALLBACK CustomRatioDialog(HWND dialog, UINT message, WPARAM wp, LPARAM lp) {
+    if (message == WM_INITDIALOG) {
+        ::SetWindowLongPtrW(dialog, DWLP_USER, lp);
+        StyleDesktopDialog(dialog);
+        ::SetWindowTextW(dialog, UiText(L"Custom aspect ratio", L"自定义比例"));
+        ::SetDlgItemTextW(dialog, 320, UiText(L"Width : height (for example 21:9)", L"宽 : 高（例如 21:9）"));
+        ::SetDlgItemTextW(dialog, IDOK, UiText(L"OK", L"确定"));
+        ::SetDlgItemTextW(dialog, IDCANCEL, UiText(L"Cancel", L"取消"));
+        ::SetDlgItemTextW(dialog, 321, RatioLabel(*reinterpret_cast<SIZE*>(lp)).c_str());
+        ::SendDlgItemMessageW(dialog, 321, EM_SETLIMITTEXT, 20, 0);
+        ::SetFocus(::GetDlgItem(dialog, 321));
+        ::SendDlgItemMessageW(dialog, 321, EM_SETSEL, 0, -1);
+        return FALSE;
+    }
+    if (message == WM_CLOSE || (message == WM_COMMAND && LOWORD(wp) == IDCANCEL)) {
+        ::EndDialog(dialog, IDCANCEL);
+        return TRUE;
+    }
+    if (message == WM_COMMAND && LOWORD(wp) == IDOK) {
+        wchar_t input[21]{}, extra{};
+        long width{}, height{};
+        ::GetDlgItemTextW(dialog, 321, input, ARRAYSIZE(input));
+        if (swscanf_s(input, L" %ld : %ld %lc", &width, &height, &extra, 1U) != 2 ||
+            width < 1 || height < 1 || width > 10000 || height > 10000) {
+            ::MessageBoxW(dialog, UiText(L"Enter two numbers between 1 and 10000.", L"请输入两个 1 至 10000 之间的数字。"),
+                          L"Nscry", MB_OK | MB_ICONINFORMATION);
+            ::SetFocus(::GetDlgItem(dialog, 321));
+            ::SendDlgItemMessageW(dialog, 321, EM_SETSEL, 0, -1);
+            return TRUE;
         }
-        if (!found && m_targetHwnd) {
-            m_targetHwnd   = nullptr;
-            m_targetBounds = {};
-            m_hoveredRect  = {};
-            ::InvalidateRect(m_hwnd, nullptr, FALSE);
+        *reinterpret_cast<SIZE*>(::GetWindowLongPtrW(dialog, DWLP_USER)) = {width, height};
+        ::EndDialog(dialog, IDOK);
+        return TRUE;
+    }
+    return PaintDesktopDialog(dialog, message, wp);
+}
+INT_PTR CALLBACK CustomPaddingDialog(HWND dialog, UINT message, WPARAM wp, LPARAM lp) {
+    switch (message) {
+    case WM_INITDIALOG:
+        ::SetWindowLongPtrW(dialog, DWLP_USER, lp);
+        StyleDesktopDialog(dialog);
+        ::SetWindowTextW(dialog, UiText(L"Custom padding", L"自定义扩展距离"));
+        ::SetDlgItemTextW(dialog, 320, UiText(L"Padding in pixels (0–200)", L"扩展距离（0–200 像素）"));
+        ::SetDlgItemTextW(dialog, IDOK, UiText(L"OK", L"确定"));
+        ::SetDlgItemTextW(dialog, IDCANCEL, UiText(L"Cancel", L"取消"));
+        ::SetDlgItemInt(dialog, 321, *reinterpret_cast<int*>(lp), FALSE);
+        ::SendDlgItemMessageW(dialog, 321, EM_SETLIMITTEXT, 3, 0);
+        ::SetFocus(::GetDlgItem(dialog, 321));
+        ::SendDlgItemMessageW(dialog, 321, EM_SETSEL, 0, -1);
+        return FALSE;
+    case WM_COMMAND:
+        if (LOWORD(wp) == IDOK) {
+            BOOL valid{};
+            const auto value = ::GetDlgItemInt(dialog, 321, &valid, FALSE);
+            if (valid && value <= 200) {
+                *reinterpret_cast<int*>(::GetWindowLongPtrW(dialog, DWLP_USER)) = static_cast<int>(value);
+                ::EndDialog(dialog, IDOK);
+            } else {
+                ::SetFocus(::GetDlgItem(dialog, 321));
+                ::SendDlgItemMessageW(dialog, 321, EM_SETSEL, 0, -1);
+                ::MessageBeep(MB_ICONWARNING);
+            }
+            return TRUE;
+        }
+        if (LOWORD(wp) != IDCANCEL) break;
+        [[fallthrough]];
+    case WM_CLOSE:
+        ::EndDialog(dialog, IDCANCEL);
+        return TRUE;
+    }
+    return PaintDesktopDialog(dialog, message, wp);
+}
+} // namespace
+
+void SelectionWindow::SetRatio(SIZE ratio, int preset) {
+    m_ratio = ratio;
+    m_ratioPreset = preset;
+    if (m_state == State::Dragging)
+        m_dragRect = FitSelectionRatio(m_dragStart, m_pointer, m_ratio, {m_vW, m_vH});
+    if (m_state == State::Selected && ratio.cx) {
+        const RECT adjusted = FitSelectionRatio({m_finalRect.left, m_finalRect.top},
+            {m_finalRect.right, m_finalRect.bottom}, ratio, {m_vW, m_vH});
+        if (!::IsRectEmpty(&adjusted)) {
+            m_finalRect = adjusted;
+            m_selectedSnapPadded = false;
+            ClearPreview();
         }
     }
+    if (m_state == State::Selected) BuildToolbar(m_finalRect);
+    ::InvalidateRect(m_hwnd, nullptr, FALSE);
+}
+
+void SelectionWindow::ScrollRatio(short delta) {
+    m_ratioWheelDelta += delta;
+    while (std::abs(m_ratioWheelDelta) >= WHEEL_DELTA) {
+        const int step = m_ratioWheelDelta < 0 ? 1 : -1;
+        m_ratioWheelDelta += step * WHEEL_DELTA;
+        const int index = NextSelectionRatio(m_ratioPreset, step);
+        SetRatio(SelectionRatios[index], index);
+        m_ratioDialPoint = m_pointer;
+        m_ratioDial = true;
+        ::SetTimer(m_hwnd, 18, 1100, nullptr);
+    }
+}
+
+void SelectionWindow::ShowRatioMenu(RECT button) {
+    m_toolbarTooltip.Hide();
+    ToolbarMenu menu(m_toolbarDpi);
+    menu.Add(1, UiText(L"Free selection", L"自由范围"), !m_ratio.cx);
+    menu.Separator();
+    for (size_t i = 0; i < SelectionRatios.size(); ++i)
+        if (i != FreeRatioIndex) menu.Add(static_cast<UINT>(i + 2), RatioLabel(SelectionRatios[i]), m_ratioPreset == int(i));
+    menu.Separator();
+    menu.Add(20, UiText(L"Custom ratio…", L"自定义比例…"), m_ratio.cx && m_ratioPreset < 0);
+    const auto choice = menu.Show(m_hwnd, button);
+    if (choice == 1) SetRatio({}, FreeRatioIndex);
+    else if (choice >= 2 && choice < 2 + SelectionRatios.size()) SetRatio(SelectionRatios[choice - 2], choice - 2);
+    else if (choice == 20) {
+        SIZE ratio = m_ratio.cx ? m_ratio : SIZE{1, 1};
+        if (::DialogBoxParamW(::GetModuleHandleW(nullptr), MAKEINTRESOURCEW(IDD_SELECTION_RATIO),
+                m_hwnd, CustomRatioDialog, reinterpret_cast<LPARAM>(&ratio)) == IDOK) SetRatio(ratio, -1);
+    }
+}
+
+void SelectionWindow::DrawRatioDial(HDC dc) {
+    if (m_ratioPreset < 0) return;
+    const POINT screen{m_ratioDialPoint.x + m_vX, m_ratioDialPoint.y + m_vY};
+    const auto display = ::MonitorFromPoint(screen, MONITOR_DEFAULTTONEAREST);
+    MONITORINFO monitor{sizeof(monitor)};
+    RECT viewport{0, 0, m_vW, m_vH};
+    if (::GetMonitorInfoW(display, &monitor)) {
+        viewport = monitor.rcMonitor;
+        ::OffsetRect(&viewport, -m_vX, -m_vY);
+    }
+    UINT dpi = 96, dpiY = 96;
+    if (FAILED(::GetDpiForMonitor(display, MDT_EFFECTIVE_DPI, &dpi, &dpiY))) dpi = 96;
+    const auto dip = [dpi](int size) { return ::MulDiv(size, dpi, 96); };
+    const int width = dip(172), height = dip(32);
+    const int gap = dip(14);
+    const int left = std::clamp<int>(m_ratioDialPoint.x - width / 2,
+        viewport.left, (std::max)(viewport.left, viewport.right - width));
+    const int above = m_ratioDialPoint.y - height - gap;
+    const int top = std::clamp<int>(above >= viewport.top ? above : m_ratioDialPoint.y + gap,
+        viewport.top, (std::max)(viewport.top, viewport.bottom - height));
+    const RECT bounds{left, top, left + width, top + height};
+    {
+        Gdiplus::Graphics surface(dc);
+        surface.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+        PaintRoundedPanel(surface, bounds, dip(desktop_style::ToolbarRadius), m_toolbarPalette.panel, m_toolbarPalette.border);
+        RECT selected{left + dip(65), top + dip(3), left + dip(107), top + height - dip(3)};
+        PaintRoundedPanel(surface, selected, dip(desktop_style::ControlRadius), m_toolbarPalette.accent, m_toolbarPalette.accent);
+    }
+    const int state = ::SaveDC(dc);
+    if (!state) return;
+    ::IntersectClipRect(dc, bounds.left, bounds.top, bounds.right, bounds.bottom);
+    ::SetBkMode(dc, TRANSPARENT);
+    const int count = static_cast<int>(SelectionRatios.size());
+    const int sizes[]{14, 11, 9};
+    HFONT fonts[3]{};
+    for (int i = 0; i < 3; ++i)
+        fonts[i] = ::CreateFontW(-dip(sizes[i]), 0, 0, 0, i == 0 ? FW_SEMIBOLD : FW_NORMAL,
+            FALSE, FALSE, FALSE, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
+    for (int offset = -2; offset <= 2; ++offset) {
+        const int distance = std::abs(offset);
+        const int center = left + width / 2 + dip(offset * (distance == 2 ? 42 : 46));
+        if (fonts[distance]) ::SelectObject(dc, fonts[distance]);
+        ::SetTextColor(dc, distance == 0 ? m_toolbarPalette.onAccent : m_toolbarPalette.secondary);
+        RECT slot{center - dip(26), top, center + dip(26), top + height};
+        const int index = (m_ratioPreset + count + offset) % count;
+        const std::wstring label = index == FreeRatioIndex ? UiText(L"Free", L"自由") : RatioLabel(SelectionRatios[index]);
+        ::DrawTextW(dc, label.c_str(), -1, &slot, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+    }
+    ::RestoreDC(dc, state);
+    for (const auto font : fonts) if (font) ::DeleteObject(font);
+}
+
+void SelectionWindow::ShowPaddingMenu(RECT button) {
+    if (::IsRectEmpty(&m_selectedSnapBounds)) return;
+    m_toolbarTooltip.Hide();
+    ToolbarMenu menu(m_toolbarDpi);
+    menu.Add(1, UiText(L"No padding", L"不扩展"), !m_preferences.snapPaddingEnabled);
+    constexpr int choices[]{4, 8, 10, 16, 24, 32, 48, 64};
+    for (const int padding : choices)
+        menu.Add(padding + 1, std::to_wstring(padding) + L" px",
+                 m_preferences.snapPaddingEnabled && m_preferences.snapPadding == padding);
+    menu.Add(252, UiText(L"Custom padding…", L"自定义扩展距离…"),
+        m_preferences.snapPaddingEnabled &&
+        std::find(std::begin(choices), std::end(choices), m_preferences.snapPadding) == std::end(choices));
+    menu.Separator();
+    menu.Add(250, UiText(L"Replace background", L"替换背景"), m_preferences.snapBackdropEnabled);
+    const unsigned color = m_preferences.snapBackdropColor;
+    menu.Add(251, UiText(L"Background color…", L"背景颜色…"), false, RGB(color >> 16, color >> 8, color));
+    const auto choice = menu.Show(m_hwnd, button);
+    if (!choice) return;
+    if (choice == 250) m_preferences.snapBackdropEnabled = !m_preferences.snapBackdropEnabled;
+    else if (choice == 251) {
+        COLORREF swatches[16]{};
+        CHOOSECOLORW picker{sizeof(picker), m_hwnd};
+        picker.rgbResult = RGB(color >> 16, color >> 8, color);
+        picker.lpCustColors = swatches;
+        picker.Flags = CC_RGBINIT | CC_FULLOPEN;
+        if (!::ChooseColorW(&picker)) return;
+        m_preferences.snapBackdropEnabled = true;
+        m_preferences.snapBackdropColor = GetRValue(picker.rgbResult) << 16 |
+            GetGValue(picker.rgbResult) << 8 | GetBValue(picker.rgbResult);
+    } else if (choice == 252) {
+        int padding = m_preferences.snapPadding;
+        if (::DialogBoxParamW(::GetModuleHandleW(nullptr), MAKEINTRESOURCEW(IDD_SELECTION_RATIO),
+                m_hwnd, CustomPaddingDialog, reinterpret_cast<LPARAM>(&padding)) != IDOK) return;
+        m_preferences.snapPadding = padding;
+        m_preferences.snapPaddingEnabled = padding > 0;
+    } else {
+        m_preferences.snapPadding = choice - 1;
+        m_preferences.snapPaddingEnabled = choice > 1;
+    }
+    RECT snap = m_selectedSnapBounds;
+    ::OffsetRect(&snap, m_vX, m_vY);
+    ShowSnapBounds(snap);
+    m_selectedSnapPadded = m_snapPadded;
+    m_finalRect = m_hoveredRect;
+    ClearPreview();
+    BuildToolbar(m_finalRect);
+}
+
+void SelectionWindow::ShowSnapBounds(RECT screen) {
+    m_snapPadded = false;
+    m_snapBounds = screen;
+    RECT work = {m_vX, m_vY, m_vX + m_vW, m_vY + m_vH};
+    MONITORINFO monitor{sizeof(monitor)};
+    const bool monitorKnown = ::GetMonitorInfoW(::MonitorFromRect(&m_targetBounds, MONITOR_DEFAULTTONEAREST), &monitor);
+    const bool fullscreen = monitorKnown &&
+        m_targetBounds.left <= monitor.rcMonitor.left && m_targetBounds.top <= monitor.rcMonitor.top &&
+        m_targetBounds.right >= monitor.rcMonitor.right && m_targetBounds.bottom >= monitor.rcMonitor.bottom;
+    const bool maximized = ::IsZoomed(m_targetHwnd) != FALSE;
+    const RECT workspace = monitorKnown && (fullscreen || maximized)
+        ? (fullscreen ? monitor.rcMonitor : monitor.rcWork) : work;
+    if (m_preferences.snapPaddingEnabled &&
+        CanPadSnap(screen, m_targetBounds, workspace, m_preferences.snapPadding, fullscreen || maximized)) {
+        ::InflateRect(&screen, m_preferences.snapPadding, m_preferences.snapPadding);
+        m_snapPadded = true;
+    }
+    if (::IntersectRect(&m_hoveredRect, &screen, &work))
+        ::OffsetRect(&m_hoveredRect, -m_vX, -m_vY);
+    if (!::IsRectEmpty(&m_snapBounds)) ::OffsetRect(&m_snapBounds, -m_vX, -m_vY);
+    ScheduleWindowBackdrop();
+}
+
+void SelectionWindow::UpdateSnap(POINT screen) {
+    const auto window = std::find_if(m_windows.begin(), m_windows.end(),
+        [&](const WindowInfo& candidate) { return candidate.contains(screen); });
+    const HWND target = window == m_windows.end() ? nullptr : window->hwnd;
+    if (m_targetHwnd != target) {
+        StopSnapTransition();
+        m_targetHwnd = target;
+        m_targetBounds = target ? window->bounds : RECT{};
+        m_elementPath.clear();
+        m_elementRequest.reset();
+        m_lastElementPoint = {LONG_MIN, LONG_MIN};
+        m_elementLevel = 0;
+    }
+    if (!target || !m_preferences.detectElements) {
+        ::KillTimer(m_hwnd, 17);
+        ShowSnapBounds(m_targetBounds);
+        return;
+    }
+    if (m_elementRequest && m_elementRequest->ready.load(std::memory_order_acquire)) {
+        const auto& path = m_elementRequest->containers;
+        if (!path.empty() && ::PtInRect(&path.back(), screen)) {
+            m_elementPath = path;
+            m_elementLevel = path.size() - 1;
+        }
+        m_elementRequest.reset();
+    }
+    if (!m_elementPath.empty() && !::PtInRect(&m_elementPath.back(), screen)) {
+        m_elementPath.clear();
+        m_elementLevel = 0;
+    }
+    const bool moved = screen.x != m_lastElementPoint.x || screen.y != m_lastElementPoint.y;
+    if (!m_elementRequest && moved && (m_elementPath.size() <= 1 || m_elementLevel == m_elementPath.size() - 1)) {
+        m_elementRequest = RequestElementHitTest(target, screen, m_targetBounds);
+        if (m_elementRequest) m_lastElementPoint = screen;
+    }
+    if (m_elementRequest || (moved && m_elementPath.empty())) ::SetTimer(m_hwnd, 17, 45, nullptr);
+    else ::KillTimer(m_hwnd, 17);
+    const auto bounds = m_elementPath.empty() ? m_targetBounds : m_elementPath[m_elementLevel];
+    const auto previous = m_hoveredRect;
+    ShowSnapBounds(bounds);
+    if (m_snapTransition.running && !::EqualRect(&previous, &m_hoveredRect)) StopSnapTransition();
+}
+
+void SelectionWindow::StopSnapTransition() {
+    if (!m_snapTransition.running) return;
+    ::KillTimer(m_hwnd, SnapTimer);
+    m_snapTransition.running = false;
+}
+
+bool SelectionWindow::ScrollElement(int direction) {
+    if (!m_preferences.detectElements || m_elementPath.empty() || !direction) return false;
+    m_elementRequest.reset();
+    m_lastElementPoint = {m_pointer.x + m_vX, m_pointer.y + m_vY};
+    const auto level = m_elementLevel;
+    if (direction > 0 && m_elementLevel > 0) --m_elementLevel;
+    if (direction < 0 && m_elementLevel + 1 < m_elementPath.size()) ++m_elementLevel;
+    if (level == m_elementLevel) return true;
+    const auto now = ::GetTickCount64();
+    const auto from = m_snapTransition.Sample(m_hoveredRect, now);
+    StopSnapTransition();
+    ShowSnapBounds(m_elementPath[m_elementLevel]);
+    BOOL animate = FALSE;
+    if (!::IsRectEmpty(&from) && !::IsRectEmpty(&m_hoveredRect) && !::EqualRect(&from, &m_hoveredRect) &&
+        ::SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &animate, 0) && animate &&
+        ::SetTimer(m_hwnd, SnapTimer, 15, nullptr))
+        m_snapTransition = {from, now, true};
+    ::InvalidateRect(m_hwnd, nullptr, FALSE);
+    return true;
+}
+
+void SelectionWindow::ScheduleWindowBackdrop() {
+    RECT inner = m_snapBounds;
+    ::OffsetRect(&inner, m_vX, m_vY);
+    const bool eligible = m_snapPadded && m_preferences.snapBackdropEnabled && ::EqualRect(&inner, &m_targetBounds);
+    const HWND source = eligible ? m_targetHwnd : nullptr;
+    const auto rgb = static_cast<unsigned>(m_preferences.snapBackdropColor);
+    const auto color = RGB(rgb >> 16, rgb >> 8, rgb);
+    if (source == m_backdropSource && ::EqualRect(&m_hoveredRect, &m_backdropBounds) && color == m_backdropColor)
+        return;
+    ::KillTimer(m_hwnd, WindowBackdropTimer);
+    m_backdrop = {};
+    m_backdropSource = source;
+    m_backdropBounds = m_hoveredRect;
+    m_backdropColor = color;
+    m_backdropPending = source != nullptr;
+    if (m_backdropPending) ::SetTimer(m_hwnd, WindowBackdropTimer, WindowBackdropDelayMs, nullptr);
+}
+
+void SelectionWindow::RefreshWindowBackdrop() {
+    ::KillTimer(m_hwnd, WindowBackdropTimer);
+    if (!std::exchange(m_backdropPending, false) || m_backdropSource != m_targetHwnd ||
+        !(m_state == State::Hovering || (m_state == State::Selected && m_selectedSnapPadded))) return;
+    RECT screenBounds = m_backdropBounds;
+    ::OffsetRect(&screenBounds, m_vX, m_vY);
+    m_backdrop = CaptureWindowBackdrop(m_backdropSource, m_targetBounds, screenBounds, m_backdropColor, m_hwnd);
+}
+
+void SelectionWindow::PaintSnapBackdrop(HDC target, RECT capture, POINT offset) const {
+    const bool hovering = m_state == State::Hovering;
+    if (m_state == State::Dragging || !m_preferences.snapBackdropEnabled ||
+        !(hovering ? m_snapPadded : m_selectedSnapPadded)) return;
+    RECT inner = hovering ? m_snapBounds : m_selectedSnapBounds;
+    const bool hasCapturedBackdrop = m_backdrop && m_backdropSource == m_targetHwnd &&
+        ::EqualRect(&capture, &m_backdropBounds);
+    ::OffsetRect(&capture, offset.x, offset.y);
+    ::OffsetRect(&inner, offset.x, offset.y);
+    const int state = ::SaveDC(target);
+    if (!state) return;
+    ::ExcludeClipRect(target, inner.left, inner.top, inner.right, inner.bottom);
+    if (hasCapturedBackdrop && m_backdrop.Paint(target, {capture.left, capture.top})) {
+        ::RestoreDC(target, state);
+        return;
+    }
+    const auto color = static_cast<unsigned>(m_preferences.snapBackdropColor);
+    const auto brush = ::CreateSolidBrush(RGB(color >> 16, color >> 8, color));
+    if (brush) {
+        ::FillRect(target, &capture, brush);
+        ::DeleteObject(brush);
+    }
+    RECT screenInner = hovering ? m_snapBounds : m_selectedSnapBounds;
+    RECT absolute = screenInner;
+    ::OffsetRect(&absolute, m_vX, m_vY);
+    if (::EqualRect(&absolute, &m_targetBounds)) {
+        // Estimate the window's shadow from the frozen desktop. A screen capture
+        // does not carry a separate shadow alpha channel.
+        const auto luminance = [&](POINT point) {
+            if (point.x < 0 || point.y < 0 || point.x >= m_vW || point.y >= m_vH) return -1;
+            const auto pixel = ::GetPixel(m_hdcSnapshot, point.x, point.y);
+            if (pixel == CLR_INVALID) return -1;
+            return (GetRValue(pixel) * 3 + GetGValue(pixel) * 6 + GetBValue(pixel)) / 10;
+        };
+        const int reach = (std::min)(32, m_preferences.snapPadding);
+        const auto estimate = [&](POINT edge, POINT outward) -> int {
+            const int nearBrightness = luminance({edge.x + outward.x * 2, edge.y + outward.y * 2});
+            const int farBrightness = luminance({edge.x + outward.x * 40, edge.y + outward.y * 40});
+            return nearBrightness >= 0 && farBrightness >= 24
+                ? std::clamp((farBrightness - nearBrightness) * 255 / farBrightness, 0, 100) : 0;
+        };
+        if (reach > 0) {
+            const auto midpointX = (screenInner.left + screenInner.right) / 2;
+            const auto midpointY = (screenInner.top + screenInner.bottom) / 2;
+            const int alpha[]{estimate({screenInner.left, midpointY}, {-1, 0}),
+                              estimate({midpointX, screenInner.top}, {0, -1}),
+                              estimate({screenInner.right - 1, midpointY}, {1, 0}),
+                              estimate({midpointX, screenInner.bottom - 1}, {0, 1})};
+            Gdiplus::Graphics graphics(target);
+            graphics.SetClip(Gdiplus::Rect(capture.left, capture.top, capture.right - capture.left, capture.bottom - capture.top));
+            for (int distance = 1; distance <= reach; ++distance) {
+                const int fade = (32 - distance) * (32 - distance);
+                const Gdiplus::SolidBrush left(Gdiplus::Color(BYTE(alpha[0] * fade / 1024), 0, 0, 0));
+                const Gdiplus::SolidBrush top(Gdiplus::Color(BYTE(alpha[1] * fade / 1024), 0, 0, 0));
+                const Gdiplus::SolidBrush right(Gdiplus::Color(BYTE(alpha[2] * fade / 1024), 0, 0, 0));
+                const Gdiplus::SolidBrush bottom(Gdiplus::Color(BYTE(alpha[3] * fade / 1024), 0, 0, 0));
+                const int width = inner.right - inner.left + 2 * distance;
+                const int height = inner.bottom - inner.top;
+                graphics.FillRectangle(&left, int(inner.left) - distance, int(inner.top), 1, height);
+                graphics.FillRectangle(&right, int(inner.right) + distance - 1, int(inner.top), 1, height);
+                graphics.FillRectangle(&top, int(inner.left) - distance, int(inner.top) - distance, width, 1);
+                graphics.FillRectangle(&bottom, int(inner.left) - distance, int(inner.bottom) + distance - 1, width, 1);
+            }
+        }
+    }
+    ::RestoreDC(target, state);
+}
+
+bool SelectionWindow::NudgeSelection(WPARAM key) {
+    if (m_state != State::Hovering && m_state != State::Dragging && m_state != State::Adjusting)
+        return false;
+    if (::GetKeyState(VK_CONTROL) < 0 || (::GetKeyState(VK_MENU) < 0 && !Shortcut(L"core.precision",0,input::Kind::Hold)))
+        return false;
+    int dx = 0, dy = 0;
+    switch (key) {
+    case 'A': case VK_LEFT: --dx; break;
+    case 'D': case VK_RIGHT: ++dx; break;
+    case 'W': case VK_UP: --dy; break;
+    case 'S': case VK_DOWN: ++dy; break;
+    default: return false;
+    }
+    POINT point = m_pointer;
+    if (m_state == State::Adjusting) {
+        point = m_adjustLastPt;
+        if (m_activeZone != HitZone::Inside) {
+            const auto edges = static_cast<unsigned>(m_activeZone);
+            if (!(edges & 3)) dx = 0;
+            if (!(edges & 12)) dy = 0;
+        }
+    }
+    if (dx || dy) {
+        OnMouseMove(std::clamp<LONG>(point.x + dx, 0, m_vW - 1),
+                    std::clamp<LONG>(point.y + dy, 0, m_vH - 1), true);
+    }
+    return true;
+}
+
+void SelectionWindow::OnMouseMove(int x, int y, bool keyboard) {
+    const POINT previous = m_pointer;
+    const bool precise = !keyboard && Shortcut(L"core.precision",0,input::Kind::Hold);
+    if (m_state == State::Hovering || m_state == State::Dragging) {
+        if (precise) {
+            const double dx = m_adjustRemainderX + (x - previous.x) * 0.125;
+            const double dy = m_adjustRemainderY + (y - previous.y) * 0.125;
+            x = previous.x + static_cast<int>(dx);
+            y = previous.y + static_cast<int>(dy);
+            m_adjustRemainderX = dx - static_cast<int>(dx);
+            m_adjustRemainderY = dy - static_cast<int>(dy);
+        } else {
+            m_adjustRemainderX = m_adjustRemainderY = 0;
+        }
+        if (precise || keyboard) {
+            POINT cursor{};
+            if (::GetCursorPos(&cursor) && (cursor.x != x + m_vX || cursor.y != y + m_vY))
+                ::SetCursorPos(x + m_vX, y + m_vY);
+        }
+    }
+    m_pointer = {x, y};
+    if (m_state == State::Hovering) {
+        UpdateSnap({x + m_vX, y + m_vY});
+        ::InvalidateRect(m_hwnd, nullptr, FALSE);
+    }
     else if (m_state == State::Dragging) {
-        m_dragRect.left   = (std::min)(static_cast<int>(m_dragStart.x), x);
-        m_dragRect.top    = (std::min)(static_cast<int>(m_dragStart.y), y);
-        m_dragRect.right  = (std::max)(static_cast<int>(m_dragStart.x), x);
-        m_dragRect.bottom = (std::max)(static_cast<int>(m_dragStart.y), y);
+        m_dragMoved |= keyboard || std::abs(x - m_dragStart.x) >= 5 || std::abs(y - m_dragStart.y) >= 5;
+        m_dragRect = FitSelectionRatio(m_dragStart, {x, y}, m_ratio, {m_vW, m_vH},
+                                       keyboard && x != previous.x, keyboard && y != previous.y);
         ::InvalidateRect(m_hwnd, nullptr, FALSE);
     }
     else if (m_state == State::Selected) {
@@ -440,10 +934,10 @@ void SelectionWindow::OnMouseMove(int x, int y) {
             ::InvalidateRect(m_hwnd, nullptr, FALSE);
     }
     else if (m_state == State::Adjusting) {
-        const bool precision = Shortcut(L"core.precision",0,input::Kind::Hold);
+        const bool precision = precise;
         const double scale = precision ? 0.125 : 1.0;
-        const double scaledX = m_adjustRemainderX + (x - m_adjustLastPt.x) * scale;
-        const double scaledY = m_adjustRemainderY + (y - m_adjustLastPt.y) * scale;
+        const double scaledX = (precision ? m_adjustRemainderX : 0) + (x - m_adjustLastPt.x) * scale;
+        const double scaledY = (precision ? m_adjustRemainderY : 0) + (y - m_adjustLastPt.y) * scale;
         const int dx = static_cast<int>(std::trunc(scaledX));
         const int dy = static_cast<int>(std::trunc(scaledY));
         m_adjustRemainderX = scaledX - dx;
@@ -479,8 +973,18 @@ void SelectionWindow::OnMouseMove(int x, int y) {
         r.top = std::clamp(r.top, 0L, static_cast<LONG>(m_vH));
         r.bottom = std::clamp(r.bottom, 0L, static_cast<LONG>(m_vH));
 
+        if (m_ratio.cx && m_activeZone != HitZone::Inside) {
+            const bool horizontal = (edges & (mask(HitZone::Left) | mask(HitZone::Right))) != 0;
+            const bool vertical = (edges & (mask(HitZone::Top) | mask(HitZone::Bottom))) != 0;
+            const bool left = (edges & mask(HitZone::Left)) != 0;
+            const bool top = (edges & mask(HitZone::Top)) != 0;
+            const POINT anchor{left ? r.right : r.left, top ? r.bottom : r.top};
+            const POINT endpoint{left ? r.left : r.right, top ? r.top : r.bottom};
+            r = FitSelectionRatio(anchor, endpoint, m_ratio, {m_vW, m_vH},
+                                  !vertical || (keyboard && dx != 0), !horizontal || (keyboard && dy != 0));
+        }
         m_finalRect = r;
-        if (precision && m_activeZone != HitZone::Inside) {
+        if (keyboard || (precision && m_activeZone != HitZone::Inside)) {
             // Match the physical cursor to the damped edge/corner. The next
             // mouse delta then starts from this reduced-speed position too.
             POINT snapped{ x, y };
@@ -491,6 +995,7 @@ void SelectionWindow::OnMouseMove(int x, int y) {
             POINT screenPoint{ snapped.x + m_vX, snapped.y + m_vY };
             ::SetCursorPos(screenPoint.x, screenPoint.y);
             m_adjustLastPt = snapped;
+            m_pointer = snapped;
         }
         ::InvalidateRect(m_hwnd, nullptr, FALSE);
     }
@@ -507,9 +1012,12 @@ void SelectionWindow::OnLButtonDown(int x, int y) {
         // Snapping is optional; desktop/empty space must also accept a drag.
         // Refresh the target at mouse-down, even if no mouse-move arrived first.
         OnMouseMove(x, y);
+        ::KillTimer(m_hwnd, 17);
+        StopSnapTransition();
         m_state     = State::Dragging;
-        m_dragStart = { x, y };
-        m_dragRect  = { x, y, x, y };
+        m_dragStart = m_pointer;
+        m_dragMoved = false;
+        m_dragRect  = { m_pointer.x, m_pointer.y, m_pointer.x, m_pointer.y };
         ::SetCapture(m_hwnd);
     }
     else if (m_state == State::Selected) {
@@ -545,7 +1053,7 @@ void SelectionWindow::OnLButtonDown(int x, int y) {
                 OpenTextEdit(pt, localPt);
             } else {
                 m_state = State::Annotating;
-                m_annotationEngine.OnMouseDown(localPt);
+                BeginAnnotation(m_annotationEngine, localPt);
                 ::SetCapture(m_hwnd);
                 ::InvalidateRect(m_hwnd, nullptr, FALSE);
             }
@@ -556,6 +1064,8 @@ void SelectionWindow::OnLButtonDown(int x, int y) {
         HitZone zone = HitTest(x, y);
         if (zone != HitZone::None && zone != HitZone::Toolbar) {
             CommitTextEdit();
+            m_selectedSnapPadded = false;
+            m_selectedSnapBounds = {};
             m_state = State::Adjusting;
             UpdateAccessibleToolbar();
             m_activeZone = zone;
@@ -585,8 +1095,12 @@ void SelectionWindow::OnLButtonUp(int x, int y) {
         ::ReleaseCapture();
 
         RECT activeRect = m_dragRect;
-        if (activeRect.right - activeRect.left < 5 && activeRect.bottom - activeRect.top < 5)
+        if (!m_dragMoved) {
             activeRect = m_hoveredRect;
+            if (m_ratio.cx && !::IsRectEmpty(&activeRect))
+                activeRect = FitSelectionRatio({activeRect.left, activeRect.top}, {activeRect.right, activeRect.bottom},
+                    m_ratio, {m_vW, m_vH});
+        }
 
         if (activeRect.right <= activeRect.left || activeRect.bottom <= activeRect.top) {
             m_state = State::Hovering;
@@ -594,8 +1108,11 @@ void SelectionWindow::OnLButtonUp(int x, int y) {
             return;
         }
 
+        m_selectedSnapPadded = !m_dragMoved && m_snapPadded && !m_ratio.cx;
+        m_selectedSnapBounds = m_dragMoved || m_ratio.cx ? RECT{} : m_snapBounds;
         m_finalRect = activeRect;
         m_state     = State::Selected;
+        if (m_selectedSnapPadded && m_backdropPending) ::SetTimer(m_hwnd, WindowBackdropTimer, 1, nullptr);
         if(m_directAction!=SelectionAction::Cancel){FinishWithAction(m_directAction,m_directPlugin,m_directActionId);return;}
         BuildToolbar(m_finalRect);
         ::InvalidateRect(m_hwnd, nullptr, FALSE);
@@ -650,6 +1167,8 @@ void SelectionWindow::CommitTextEdit() {
 // ============================================================================
 
 void SelectionWindow::ActivateToolbarItem(ToolbarItem item) {
+    if (!m_previewPending && item.type == ToolbarItemType::AspectRatio) { ShowRatioMenu(item.rect); return; }
+    if (!m_previewPending && item.type == ToolbarItemType::SnapPadding) { ShowPaddingMenu(item.rect); return; }
     const bool cancel = item.type == ToolbarItemType::Action && item.action == SelectionAction::Cancel;
     if (m_previewPending && !cancel) return;
     if (m_previewBitmap && item.type != ToolbarItemType::Action && item.type != ToolbarItemType::More)
@@ -707,31 +1226,23 @@ void SelectionWindow::ActivateToolbarItem(ToolbarItem item) {
         BuildToolbar(m_finalRect);
         ::InvalidateRect(m_hwnd, nullptr, FALSE);
         return;
+    case ToolbarItemType::AspectRatio:
+    case ToolbarItemType::SnapPadding:
+        return;
     case ToolbarItemType::More: {
         if (m_overflowItems.empty())
             return;
-        HMENU menu = ::CreatePopupMenu();
-        if (!menu)
-            return;
+        m_toolbarTooltip.Hide();
+        ToolbarMenu menu(m_toolbarDpi);
         int group = m_overflowItems.front().group;
         for (size_t i = 0; i < m_overflowItems.size(); ++i) {
-            const auto &entry = m_overflowItems[i];
-            if (group != entry.group)
-                ::AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+            const auto& entry = m_overflowItems[i];
+            if (group != entry.group) menu.Separator();
             group = entry.group;
-            std::wstring label = entry.label;
-            for (size_t pos = 0; (pos = label.find(L'&', pos)) != std::wstring::npos; pos += 2)
-                label.insert(pos, 1, L'&');
-            ::AppendMenuW(menu, MF_STRING | (entry.selected ? MF_CHECKED : 0), i + 1, label.c_str());
+            menu.Add(static_cast<UINT>(i + 1), entry.label, entry.selected);
         }
-        POINT position{item.rect.left, item.rect.bottom};
-        ::ClientToScreen(m_hwnd, &position);
-        RECT exclude = item.rect;
-        ::OffsetRect(&exclude, position.x - item.rect.left, position.y - item.rect.bottom);
-        TPMPARAMS params{sizeof(params), exclude};
-        const UINT picked = ::TrackPopupMenuEx(menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_VERTICAL,
-                                               position.x, position.y, m_hwnd, &params);
-        ::DestroyMenu(menu);
+        const UINT picked = menu.Show(m_hwnd, item.rect);
+        if (picked && picked <= m_overflowItems.size()) m_overflowItems[picked - 1].rect = item.rect;
         if (picked && picked <= m_overflowItems.size())
             ActivateToolbarItem(m_overflowItems[picked - 1]);
         return;
@@ -823,6 +1334,7 @@ void SelectionWindow::BuildToolbar(RECT selRect) {
     tool(ToolType::Arrow, L"Arrow", L"箭头");
     tool(ToolType::Pen, L"Pen", L"画笔");
     tool(ToolType::Mosaic, L"Mosaic", L"马赛克");
+    tool(ToolType::Number, L"Number", L"序号");
     tool(ToolType::Text, L"Text", L"文字");
     const auto command = [&](ToolbarItemType type, SelectionAction action, int group, int priority,
                              const wchar_t *en, const wchar_t *zh) {
@@ -835,6 +1347,21 @@ void SelectionWindow::BuildToolbar(RECT selRect) {
     };
     command(ToolbarItemType::Undo, SelectionAction::Cancel, 0, 3, L"Undo", L"撤销");
     command(ToolbarItemType::Redo, SelectionAction::Cancel, 0, 3, L"Redo", L"重做");
+    ToolbarItem ratio;
+    ratio.type = ToolbarItemType::AspectRatio;
+    ratio.group = 1;
+    ratio.label = m_ratio.cx ? RatioLabel(m_ratio) : UiText(L"Ratio", L"比例");
+    ratio.selected = m_ratio.cx != 0;
+    add(std::move(ratio), 2);
+    if (m_preferences.snapPaddingToolbar && !::IsRectEmpty(&m_selectedSnapBounds)) {
+        ToolbarItem padding;
+        padding.type = ToolbarItemType::SnapPadding;
+        padding.group = 1;
+        padding.selected = m_selectedSnapPadded;
+        padding.label = padding.selected ? std::to_wstring(m_preferences.snapPadding) + L" px" :
+            UiText(L"Padding", L"扩展");
+        add(std::move(padding), 2);
+    }
     command(ToolbarItemType::Action, SelectionAction::Cancel, 1, 0, L"Cancel capture", L"取消截图");
     command(ToolbarItemType::Action, SelectionAction::Copy, 1, 0, L"Copy image", L"复制图片");
     command(ToolbarItemType::Action, SelectionAction::Save, 1, 1, L"Save", L"保存");
@@ -953,7 +1480,12 @@ void SelectionWindow::UpdateAccessibleToolbar() {
                 name = UiText(L"Color · ", L"颜色 · ") +
                     std::to_wstring(GetRValue(item.color)) + L", " +
                     std::to_wstring(GetGValue(item.color)) + L", " + std::to_wstring(GetBValue(item.color));
-            if (item.Icon() != EditorIcon::None || item.pluginIcon)
+            if (item.type == ToolbarItemType::AspectRatio)
+                name = m_ratio.cx ? UiText(L"Aspect ratio · ", L"选区比例 · ") + name : UiText(L"Aspect ratio", L"选区比例");
+            if (item.type == ToolbarItemType::SnapPadding)
+                name = item.selected ? UiText(L"Snap padding · ", L"吸附扩展 · ") + name : UiText(L"Snap padding", L"吸附扩展");
+            if (item.Icon() != EditorIcon::None || item.pluginIcon ||
+                item.type == ToolbarItemType::AspectRatio || item.type == ToolbarItemType::SnapPadding)
                 m_toolbarTooltip.Add(m_hwnd, m_hwnd, item.rect, name.c_str());
             items.push_back({std::move(name), item.rect, item.selected});
         }
@@ -1102,7 +1634,7 @@ void SelectionWindow::DrawInfoBox(HDC hdc, RECT selRect) {
 // Bitmap capture from snapshot
 // ============================================================================
 
-HBITMAP SelectionWindow::CaptureSelectedRegion(RECT localRect) {
+HBITMAP SelectionWindow::CaptureSelectedRegion(RECT localRect, bool annotate) {
     int w = localRect.right  - localRect.left;
     int h = localRect.bottom - localRect.top;
     if (w <= 0 || h <= 0) return nullptr;
@@ -1115,6 +1647,12 @@ HBITMAP SelectionWindow::CaptureSelectedRegion(RECT localRect) {
     ::BitBlt(hdcMem, 0, 0, w, h,
              m_hdcSnapshot, localRect.left, localRect.top, SRCCOPY);
 
+    if (m_selectedSnapPadded && m_backdropPending) RefreshWindowBackdrop();
+    PaintSnapBackdrop(hdcMem, localRect, {-localRect.left, -localRect.top});
+    if (annotate) {
+        Gdiplus::Graphics graphics(hdcMem);
+        m_annotationEngine.Draw(graphics, m_hdcSnapshot, localRect.left, localRect.top, m_vW, m_vH);
+    }
     ::SelectObject(hdcMem, old);
     ::DeleteDC(hdcMem);
     ::ReleaseDC(nullptr, hdcScreen);
@@ -1206,6 +1744,16 @@ void SelectionWindow::FinishWithAction(SelectionAction action, std::wstring plug
         result.crop.width  = result.bitmapWidth;
         result.crop.height = result.bitmapHeight;
 
+        if (action == SelectionAction::PiP && m_selectedSnapPadded && result.targetHwnd) {
+            // Padded desktop pixels do not belong to the live window capture.
+            RECT native{};
+            if (::IntersectRect(&native, &result.screenRegion, &m_targetBounds)) {
+                result.crop = {native.left - m_targetBounds.left, native.top - m_targetBounds.top,
+                               native.right - native.left, native.bottom - native.top};
+                result.screenRegion = native;
+            }
+        }
+
         const bool usePreview = m_previewBitmap && (action == SelectionAction::Copy || action == SelectionAction::Save ||
                                                    action == SelectionAction::Edit || action == SelectionAction::Pin);
         if (!usePreview && (action == SelectionAction::Pin || action == SelectionAction::PiP))
@@ -1216,9 +1764,8 @@ void SelectionWindow::FinishWithAction(SelectionAction action, std::wstring plug
             result.bitmapHeight = m_previewSize.cy;
             result.bitmap = std::move(m_previewBitmap);
         } else if (action != SelectionAction::PiP) {
-            result.bitmap.reset(action == SelectionAction::Pin || m_annotationEngine.IsEmpty()
-                ? CaptureSelectedRegion(m_finalRect)
-                : m_annotationEngine.BakeToBitmap(m_hdcSnapshot, m_finalRect, result.bitmapWidth, result.bitmapHeight));
+            result.bitmap.reset(CaptureSelectedRegion(m_finalRect,
+                action != SelectionAction::Pin && !m_annotationEngine.IsEmpty()));
         }
     }
 
@@ -1246,19 +1793,13 @@ void SelectionWindow::OnPaint(HWND hwnd) {
 
     // Double buffering
     HDC hdcBack = m_hdcBack;
-    if (!hdcPaint || !hdcBack || !m_hdcSnapshot || !m_hdcBlack) {
+    if (!hdcPaint || !hdcBack || !m_hdcSnapshot || !m_hdcDimmed) {
         if (hdcPaint) ::EndPaint(hwnd, &ps);
         return;
     }
 
-    // 1. Draw original snapshot
-    ::BitBlt(hdcBack, 0, 0, m_vW, m_vH, m_hdcSnapshot, 0, 0, SRCCOPY);
-
-    // 2. Overlay dark mask
-    BLENDFUNCTION bf{};
-    bf.BlendOp             = AC_SRC_OVER;
-    bf.SourceConstantAlpha = 120;
-    ::AlphaBlend(hdcBack, 0, 0, m_vW, m_vH, m_hdcBlack, 0, 0, m_vW, m_vH, bf);
+    // Restore the pre-dimmed desktop before punching out the current selection.
+    ::BitBlt(hdcBack, 0, 0, m_vW, m_vH, m_hdcDimmed, 0, 0, SRCCOPY);
 
     // 3. Determine active rectangle
     RECT activeRect{};
@@ -1267,7 +1808,7 @@ void SelectionWindow::OnPaint(HWND hwnd) {
     else if (m_state == State::Dragging)
         activeRect = m_dragRect;
     else
-        activeRect = m_hoveredRect;
+        activeRect = m_snapTransition.Sample(m_hoveredRect, ::GetTickCount64());
 
     // 4. Punch through the mask
     if (activeRect.right > activeRect.left && activeRect.bottom > activeRect.top) {
@@ -1276,6 +1817,8 @@ void SelectionWindow::OnPaint(HWND hwnd) {
             activeRect.right - activeRect.left, activeRect.bottom - activeRect.top,
             m_hdcSnapshot, activeRect.left, activeRect.top, SRCCOPY);
 
+        if (!m_snapTransition.running || ::EqualRect(&activeRect, &m_hoveredRect))
+            PaintSnapBackdrop(hdcBack, activeRect, {});
         // 4.1 Render annotations in activeRect
         if (m_previewBitmap && ::IsRectEmpty(&m_previewViewport)) {
             DrawPreview(hdcBack, activeRect);
@@ -1294,13 +1837,25 @@ void SelectionWindow::OnPaint(HWND hwnd) {
         // Size info
         DrawInfoBox(hdcBack, activeRect);
 
-        if (m_state == State::Adjusting) {
-            wchar_t coordinate[80]{};
-            swprintf_s(coordinate, L"Screen: %d, %d%s", m_adjustLastPt.x + m_vX, m_adjustLastPt.y + m_vY,
-                       Shortcut(L"core.precision",0,input::Kind::Hold) ? L"  (precision)" : L"");
-            DrawPrecisionLoupe(hdcBack, m_hdcSnapshot, RECT{ 0, 0, m_vW, m_vH }, m_adjustLastPt,
-                               m_adjustLastPt, RECT{ 0, 0, m_vW, m_vH }, coordinate);
+    }
+
+    if (m_state == State::Hovering || m_state == State::Dragging || m_state == State::Adjusting) {
+        const POINT point = m_state == State::Adjusting ? m_adjustLastPt : m_pointer;
+        wchar_t coordinate[64]{};
+        swprintf_s(coordinate, L"%ld, %ld%s", point.x + m_vX, point.y + m_vY,
+                   Shortcut(L"core.precision",0,input::Kind::Hold) ? L"  ·  " L"±" : L"");
+        RECT viewport{0, 0, m_vW, m_vH};
+        MONITORINFO monitor{sizeof(monitor)};
+        const POINT screen{point.x + m_vX, point.y + m_vY};
+        const auto display = ::MonitorFromPoint(screen, MONITOR_DEFAULTTONEAREST);
+        if (::GetMonitorInfoW(display, &monitor)) {
+            viewport = monitor.rcMonitor;
+            ::OffsetRect(&viewport, -m_vX, -m_vY);
         }
+        UINT dpi = 96, dpiY = 96;
+        if (FAILED(::GetDpiForMonitor(display, MDT_EFFECTIVE_DPI, &dpi, &dpiY))) dpi = 96;
+        DrawPrecisionLoupe(hdcBack, m_hdcSnapshot, RECT{0, 0, m_vW, m_vH}, point,
+                           point, viewport, coordinate, m_toolbarPalette, dpi);
     }
 
     // Hide controls while the selection bounds are being dragged.
@@ -1313,6 +1868,7 @@ void SelectionWindow::OnPaint(HWND hwnd) {
         ::FrameRect(hdcBack, &m_previewViewport, static_cast<HBRUSH>(::GetStockObject(DC_BRUSH)));
     }
 
+    if (m_ratioDial) DrawRatioDial(hdcBack);
     // 6. Blit to screen
     ::BitBlt(hdcPaint, 0, 0, m_vW, m_vH, hdcBack, 0, 0, SRCCOPY);
 

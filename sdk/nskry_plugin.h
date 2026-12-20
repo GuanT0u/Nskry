@@ -52,6 +52,7 @@ enum NskryPluginCaps : uint32_t {
     NSKRY_CAP_TOOLBAR_ACTION  = 1 << 0,   // Adds a button to the screenshot toolbar
     NSKRY_CAP_POST_CAPTURE    = 1 << 1,   // Image actions: pin, monitor frame and host editor selection
     NSKRY_CAP_STANDALONE      = 1 << 2,   // Reserved: standalone command surfaces aren't implemented yet
+    NSKRY_CAP_NO_HOST_D3D     = 1 << 3,   // Can init and execute without host D3D pointers, even on older hosts that supply them.
 };
 
 // ---- Plugin metadata ----
@@ -70,6 +71,8 @@ struct NskryPluginInfo {
 };
 
 // ---- Host context passed to plugin functions ----
+
+struct NskryOcrLayoutV1;
 
 struct NskryHostContext {
     uint32_t             structSize;        // sizeof(NskryHostContext)
@@ -112,11 +115,17 @@ struct NskryHostContext {
     // Optional readable companion outside the selection. Failure leaves the pending
     // preview active so the plugin can still submit its in-selection bitmap.
     int32_t (*completeAdjacentSelectionPreview)(uint64_t token, HBITMAP bitmap){};
+    // Optional floating image host. Layout, including its strings, is borrowed during completion.
+    int32_t (*completeImageTextPreview)(uint64_t token, const NskryOcrLayoutV1* layout){};
+    // Optional synchronous save dialog. Bitmap is borrowed until return. Zero keeps the preview open.
+    int32_t (*saveBitmapToFile)(HWND owner, HBITMAP bitmap, HWND source){};
 };
 
 inline constexpr size_t NSKRY_HOST_CONTEXT_API2_BASE_SIZE = offsetof(NskryHostContext, screenSelection);
 inline constexpr size_t NSKRY_HOST_CONTEXT_SCREEN_SELECTION_SIZE = offsetof(NskryHostContext, selectionPreviewToken);
 inline constexpr size_t NSKRY_HOST_CONTEXT_SELECTION_PREVIEW_SIZE = offsetof(NskryHostContext, completeAdjacentSelectionPreview);
+inline constexpr size_t NSKRY_HOST_CONTEXT_ADJACENT_PREVIEW_SIZE = offsetof(NskryHostContext, completeImageTextPreview);
+inline constexpr size_t NSKRY_HOST_CONTEXT_TEXT_PREVIEW_SIZE = offsetof(NskryHostContext, saveBitmapToFile);
 // Optional export nskry_plugin_preview_selection_v1. Return zero to use the normal toolbar action.
 using NskryPreviewSelectionV1 = int32_t (NSKRY_CALL *)(const NskryHostContext*);
 

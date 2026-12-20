@@ -1,4 +1,5 @@
 #include "pch.h"
+#include "ui/toolbar_menu.h"
 #include "ui/floating_actions.h"
 #include "ui/toolbar_layout.h"
 #include <oleacc.h>
@@ -103,9 +104,12 @@ PinWindow::PinWindow(HBITMAP bitmap, int width, int height, CloseCallback closed
         style,
         x, y, outerW, outerH,
         nullptr, nullptr, ::GetModuleHandleW(nullptr), this);
+    m_imagePreview.SetVisibilityHandler([this](bool) { m_previewButtons.Refresh(m_imageActions, m_imagePreview); });
 }
 
 PinWindow::~PinWindow() {
+    m_imagePreview.SetVisibilityHandler({});
+    m_imagePreview.Clear();
     m_visualStyle.reset();
     m_destroying = true;
     CommitTextEdit();
@@ -165,8 +169,11 @@ LRESULT CALLBACK PinWindow::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 LRESULT PinWindow::HandleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
     case WM_DRAWITEM:
-        if (lp && PaintFloatingAction(*reinterpret_cast<const DRAWITEMSTRUCT*>(lp), m_quickButtons, m_palette))
-            return TRUE;
+        if (lp) {
+            const auto& item = *reinterpret_cast<const DRAWITEMSTRUCT*>(lp);
+            if (PaintFloatingAction(item, m_quickButtons, m_palette) ||
+                m_previewButtons.Paint(item, m_imageActions, m_palette)) return TRUE;
+        }
         break;
 
     case WM_HSCROLL:
@@ -438,6 +445,11 @@ LRESULT PinWindow::HandleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         break;
 
     case WM_COMMAND:
+        if (LOWORD(wp) >= FloatingPreviewButtons::CommandBase && LOWORD(wp) < FloatingPreviewButtons::CommandBase + 64) {
+            const size_t index = LOWORD(wp) - FloatingPreviewButtons::CommandBase;
+            if (index < m_imageActions.size() && m_imageActions[index].preview) InvokeImageAction(m_imageActions[index]);
+            return 0;
+        }
         switch (LOWORD(wp)) {
         case kQuickEditId: EnterEditMode(); return 0;
         case kQuickImageActionId: RunQuickImageAction(); return 0;
@@ -478,6 +490,7 @@ LRESULT PinWindow::HandleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_SIZE: {
         RECT rc{}; ::GetClientRect(hwnd, &rc);
         if (m_isEditing) BuildPinToolbar(rc.right, rc.bottom);
+        m_imagePreview.Layout(ImageRect());
         LayoutQuickActions();
         ::InvalidateRect(hwnd, nullptr, FALSE);
         return 0;
@@ -509,7 +522,7 @@ void PinWindow::CreateQuickActions(HWND parent) {
     m_quickFont = ::CreateFontW(-::MulDiv(16, ::GetDpiForWindow(parent), 96), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
         DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
         CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
-    const wchar_t* labels[] = {UiText(L"Edit", L"编辑"), UiText(L"Image actions", L"图片操作"),
+    const wchar_t* labels[] = {UiText(L"Edit", L"编辑"), UiText(L"More actions", L"更多操作"),
                                UiText(L"Minimize", L"最小化"), UiText(L"Close", L"关闭")};
     const int ids[] = { kQuickEditId, kQuickImageActionId, kQuickMinimizeId, kQuickCloseId };
     for (size_t index = 0; index < 4; ++index) {
@@ -525,17 +538,19 @@ void PinWindow::CreateQuickActions(HWND parent) {
                 !::SetLayeredWindowAttributes(m_quickButtons[index], 0, DesktopHighContrast() ? 255 : 235, LWA_ALPHA))
                 ::SetWindowLongPtrW(m_quickButtons[index], GWL_EXSTYLE, 0);
             if (m_quickFont) ::SendMessageW(m_quickButtons[index], WM_SETFONT, reinterpret_cast<WPARAM>(m_quickFont), TRUE);
+            m_quickTooltip.Add(parent, m_quickButtons[index], {}, labels[index], true);
         }
     }
+    m_previewButtons.Create(parent, m_imageActions);
     LayoutQuickActions();
 }
 
 void PinWindow::LayoutQuickActions() {
-    if (m_hwnd && !LayoutFloatingActions(m_hwnd, m_quickButtons, !m_imageActions.empty()))
-        ShowQuickActions(false);
+    if (m_quickActionsVisible) ShowQuickActions(true);
 }
 
 bool PinWindow::IsQuickActionPoint(POINT clientPoint) const {
+    if (m_previewButtons.Contains(clientPoint, m_hwnd)) return true;
     for (HWND button : m_quickButtons) {
         if (!button || !::IsWindowVisible(button)) continue;
         RECT rect{}; ::GetWindowRect(button, &rect);
@@ -546,29 +561,34 @@ bool PinWindow::IsQuickActionPoint(POINT clientPoint) const {
 }
 
 void PinWindow::ShowQuickActions(bool show) {
-    if (m_isEditing || (show && !LayoutFloatingActions(m_hwnd, m_quickButtons, !m_imageActions.empty())))
-        show = false;
-    bool visibilityMatches = m_quickActionsVisible == show;
-    for (size_t i = 0; i < std::size(m_quickButtons); ++i)
-        if (m_quickButtons[i] && (::IsWindowVisible(m_quickButtons[i]) != FALSE) !=
-            (show && (i != 1 || !m_imageActions.empty()))) visibilityMatches = false;
-    if (visibilityMatches) return;
-    m_quickActionsVisible = show;
-    for (size_t i = 0; i < std::size(m_quickButtons); ++i) if (m_quickButtons[i])
-        ::ShowWindow(m_quickButtons[i], show && (i != 1 || !m_imageActions.empty()) ? SW_SHOWNOACTIVATE : SW_HIDE);
-    if (show) ::SetTimer(m_hwnd, kQuickHideTimer, 120, nullptr);
+    const auto layout = show && !m_isEditing
+        ? LayoutFloatingActions(m_hwnd, m_quickButtons, !m_imageActions.empty(), m_previewButtons)
+        : FloatingActionLayout::Hidden;
+    m_quickActionsOverflow = layout == FloatingActionLayout::Overflow;
+    ShowFloatingActions(m_quickButtons, m_previewButtons, layout, !m_imageActions.empty());
+    const bool visible = layout != FloatingActionLayout::Hidden;
+    if (m_quickActionsVisible == visible) return;
+    m_quickActionsVisible = visible;
+    if (visible) ::SetTimer(m_hwnd, kQuickHideTimer, 120, nullptr);
     else if (m_hwnd) ::KillTimer(m_hwnd, kQuickHideTimer);
 }
 
 void PinWindow::RunQuickImageAction() {
-    const auto index = ChooseImageAction(m_hwnd, m_imageActions);
+    RECT anchor{};
+    ::GetWindowRect(m_quickButtons[1], &anchor);
+    m_quickTooltip.Hide();
+    if (m_quickActionsOverflow) {
+        ShowContextMenu(anchor.left, anchor.bottom);
+        return;
+    }
+    const auto index = ChooseImageAction(m_hwnd, m_imageActions, anchor);
     if (!index) return;
     InvokeImageAction(m_imageActions[*index]);
 }
 
 void PinWindow::InvokeImageAction(const ImageAction& action) {
-    if (!action.invoke) return;
-    const auto invoke = action.invoke;
+    if (m_imagePreview.HasAction(action)) { m_imagePreview.Clear(); return; }
+    if (!action.invoke && !action.preview) return;
     const int width = m_width, height = m_height;
     const HWND owner = m_hwnd;
     RECT region{};
@@ -580,7 +600,8 @@ void PinWindow::InvokeImageAction(const ImageAction& action) {
         HBITMAP handle;
         ~OwnedBitmap() { if (handle) ::DeleteObject(handle); }
     } cleanup{baked ? image : nullptr};
-    invoke(image, width, height, region, owner);
+    if (action.preview) m_imagePreview.Toggle(action, owner, ImageRect(), image, region);
+    else action.invoke(image, width, height, region, owner);
 }
 
 // ============================================================================
@@ -588,25 +609,25 @@ void PinWindow::InvokeImageAction(const ImageAction& action) {
 // ============================================================================
 
 void PinWindow::ShowContextMenu(int screenX, int screenY) {
-    HMENU hMenu = ::CreatePopupMenu();
-    ::InsertMenuW(hMenu, 0, MF_BYPOSITION | MF_STRING, 201, UiText(L"Edit annotations", L"编辑标注"));     // ✎ 标注编辑
-    ::InsertMenuW(hMenu, 1, MF_BYPOSITION | MF_SEPARATOR, 0, nullptr);
-    int position = 2;
-    if (m_editor) ::InsertMenuW(hMenu, position++, MF_BYPOSITION | MF_STRING, 205, UiText(L"Crop or cut strips", L"裁剪或切除区段"));
-    for (size_t index = 0; index < m_imageActions.size() && index < 100; ++index) {
-        const std::wstring item = m_imageActions[index].label;
-        ::InsertMenuW(hMenu, position++, MF_BYPOSITION | MF_STRING, 220 + static_cast<UINT>(index), item.c_str());
+    m_quickTooltip.Hide();
+    ToolbarMenu menu(::GetDpiForWindow(m_hwnd));
+    menu.Add(201, UiText(L"Edit annotations", L"编辑标注"));
+    if (m_editor) menu.Add(205, UiText(L"Crop or cut strips", L"裁剪或切除区段"));
+    if (!m_imageActions.empty()) {
+        menu.Separator();
+        for (size_t index = 0; index < m_imageActions.size() && index < 100; ++index) {
+            const auto& action = m_imageActions[index];
+            menu.Add(220 + static_cast<UINT>(index), action.label, m_imagePreview.ShowsAction(action));
+        }
     }
-    if (!m_imageActions.empty()) ::InsertMenuW(hMenu, position++, MF_BYPOSITION | MF_SEPARATOR, 0, nullptr);
-    ::InsertMenuW(hMenu, position++, MF_BYPOSITION | MF_STRING, 202, UiText(L"Copy image", L"复制图片"));             // ⎘ 复制
-    ::InsertMenuW(hMenu, position++, MF_BYPOSITION | MF_STRING, 203, UiText(L"Save PNG", L"保存 PNG"));         // ↓ 保存
-    ::InsertMenuW(hMenu, position++, MF_BYPOSITION | MF_SEPARATOR, 0, nullptr);
-    ::InsertMenuW(hMenu, position++, MF_BYPOSITION | MF_STRING, 210, UiText(L"Minimize", L"最小化"));
-    ::InsertMenuW(hMenu, position, MF_BYPOSITION | MF_STRING, 204, UiText(L"Close", L"关闭"));            // ✕ 关闭
-
+    menu.Separator();
+    menu.Add(202, UiText(L"Copy image", L"复制图片"));
+    menu.Add(203, UiText(L"Save PNG", L"保存 PNG"));
+    menu.Separator();
+    menu.Add(210, UiText(L"Minimize", L"最小化"));
+    menu.Add(204, UiText(L"Close", L"关闭"));
     ::SetForegroundWindow(m_hwnd);
-    int cmd = ::TrackPopupMenu(hMenu, TPM_RETURNCMD | TPM_NONOTIFY, screenX, screenY, 0, m_hwnd, nullptr);
-    ::DestroyMenu(hMenu);
+    const int cmd = menu.ShowAtScreen(m_hwnd, {screenX, screenY, screenX + 1, screenY + 1});
 
     switch (cmd) {
     case 201: EnterEditMode(); break;
@@ -727,6 +748,7 @@ bool PinWindow::SaveToFile(HBITMAP bitmap) {
 // ============================================================================
 
 void PinWindow::EnterEditMode() {
+    m_imagePreview.Clear();
     ShowQuickActions(false);
     m_isEditing = true;
     m_editBackup = m_annotationEngine.Clone();
@@ -951,7 +973,7 @@ void PinWindow::OnLButtonDown(int x, int y) {
             OpenTextEdit({x, y}, bitmapPoint);
         } else if (m_annotationEngine.GetTool() != ToolType::None) {
             m_isDrawing = true;
-            m_annotationEngine.OnMouseDown(bitmapPoint);
+            BeginAnnotation(m_annotationEngine, bitmapPoint);
             ::SetCapture(m_hwnd);
         }
     }

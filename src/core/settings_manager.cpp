@@ -84,6 +84,7 @@ void SettingsManager::SetDefaults() {
     m_notifications = true;
     m_showStartupHint = true;
     m_hideMonitorOnSourceFocus = false;
+    m_capture = {};
     m_visuals = {};
     m_interaction = {};
     m_theme = L"system";
@@ -110,6 +111,8 @@ bool SettingsManager::Load() {
         m_hotkeys[commandId] = *shortcut;
     }
 
+    if (const auto* capture = root.Find(L"capture"); capture && !DecodeCapturePreferences(*capture, m_capture))
+        return false;
     const json::Value* general = root.Find(L"general");
     if (general && !general->IsObject()) return false;
     const json::Value& generalObject = general ? *general : root; // Accept the early flat settings shape.
@@ -236,6 +239,8 @@ bool SettingsManager::Save(std::wstring* error) const {
     if (!json::Parse(LR"({"capture":{"default_save_directory":"","tray_double_click":"capture"},
         "updates":{"check_automatically":true,"include_prerelease":false}})", defaults) ||
         !json::Parse(output.str(), changes)) return fail(L"Unable to build settings JSON");
+    changes = json::MergeObjects(changes, json::Value(json::Value::Object{
+        {L"capture", EncodeCapturePreferences(m_capture)}}));
     const auto attributes = GetFileAttributesW(m_settingsPath.c_str());
     if (attributes == INVALID_FILE_ATTRIBUTES) {
         const DWORD code = ::GetLastError();
@@ -299,6 +304,7 @@ UserSettings SettingsManager::GetUserSettings() const {
     result.notifications = m_notifications;
     result.showStartupHint = m_showStartupHint;
     result.hideMonitorOnSourceFocus = m_hideMonitorOnSourceFocus;
+    result.capture = m_capture;
     result.visuals = m_visuals;
     result.interaction=m_interaction; result.shortcuts=m_hotkeys;
     result.theme = m_theme;
@@ -313,6 +319,7 @@ void SettingsManager::SetUserSettings(const UserSettings& settings) {
     m_notifications = settings.notifications;
     m_showStartupHint = settings.showStartupHint;
     m_hideMonitorOnSourceFocus = settings.hideMonitorOnSourceFocus;
+    m_capture = settings.capture;
     m_visuals = NormalizeVisualSettings(settings.visuals);
     m_interaction=NormalizeInteractionStyle(settings.interaction);
     m_hotkeys=settings.shortcuts;

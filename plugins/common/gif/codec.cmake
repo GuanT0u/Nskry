@@ -1,0 +1,8 @@
+include_guard(GLOBAL)
+add_library(nskry_gif STATIC "${CMAKE_CURRENT_LIST_DIR}/gif_encoder.cpp")
+target_include_directories(nskry_gif PUBLIC "${CMAKE_CURRENT_LIST_DIR}")
+target_compile_definitions(nskry_gif PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+target_link_libraries(nskry_gif PUBLIC windowscodecs shlwapi ole32 windowsapp)
+if(MSVC)
+    target_compile_options(nskry_gif PRIVATE /utf-8)
+endif()

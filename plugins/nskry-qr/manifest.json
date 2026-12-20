@@ -1,0 +1,14 @@
+{
+  "manifest_version": 1,
+  "id": "nskry-qr",
+  "name": "QR Code",
+  "toolbar_label_zh_cn": "二维码",
+  "toolbar_icon": [[[2,2],[6,2],[6,6],[2,6],[2,2]],[[10,2],[14,2],[14,6],[10,6],[10,2]],[[2,10],[6,10],[6,14],[2,14],[2,10]],[[10,10],[10,12],[12,12],[12,14]],[[13,10],[14,10],[14,11]],[[14,13],[14,14]]],
+  "version": "0.1.0",
+  "author": "Nscry Team",
+  "description": "Scan a QR code locally and open its web link in the default browser.",
+  "runtime": {"entry": "nskry-qr.dll", "architecture": "x64", "api_version": 2, "load_policy": "on_demand"},
+  "capabilities": ["toolbar_action"],
+  "shortcuts": [{"id":"launch","label":"Scan QR code and open link","scope":"capture","default":"","general_jump":true}],
+  "compatibility": {"nskry_min": "0.5.3", "nskry_max": null}
+}

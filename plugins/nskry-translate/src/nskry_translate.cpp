@@ -13,6 +13,8 @@
 #include "offline_process.h"
 #include <atomic>
 #include <commdlg.h>
+#include <cstring>
+#include <deque>
 #include <filesystem>
 #include <fstream>
 #include <memory>
@@ -66,6 +68,7 @@ const wchar_t *TextOnlyProvider() {
     return L"nskry-ocr";
 }
 void FinishTask();
+void RunQueuedFloatingPreview();
 void CloseTaskDispatch() {
     if (taskDispatch) {
         KillTimer(taskDispatch, 1);
@@ -77,6 +80,7 @@ LRESULT CALLBACK TaskProcedure(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
     if (message == WM_TIMER && wp == 1) {
         try {
             FinishTask();
+            RunQueuedFloatingPreview();
         } catch (...) {
             const auto message = nskry::plugin_ui::Text(L"Could not deliver the translation result.", L"无法显示翻译结果。");
             if (inPlace && inPlace->notify) inPlace->notify(message, 4000);
@@ -651,6 +655,8 @@ LRESULT CALLBACK Procedure(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
     try {
         if (message == WM_ERASEBKGND)
             return nskry::plugin_ui::Background(hwnd, wp, nskry::plugin_ui::preferences.theme);
+        if (message == WM_CTLCOLORLISTBOX)
+            return nskry::plugin_ui::ControlColors(wp, nskry::plugin_ui::preferences.theme, true);
         if (message == WM_CTLCOLORSTATIC || message == WM_CTLCOLOREDIT)
             return nskry::plugin_ui::ControlColors(wp, nskry::plugin_ui::preferences.theme,
                 message == WM_CTLCOLOREDIT || reinterpret_cast<HWND>(lp) == resultEdit);
@@ -957,7 +963,7 @@ void Show(HWND owner) {
     }
     RefreshProviderControls();
     RefreshFont(window);
-    nskry::desktop_style::StyleButtons(window, nskry::plugin_ui::preferences.theme, 1);
+    nskry::native_controls::StyleWindow(window, nskry::plugin_ui::preferences.theme, 1);
     nskry::plugin_ui::AttachTabNavigation(window);
     SendMessageW(window, WM_SIZE, 0, 0);
     ShowWindow(window, SW_SHOW);
@@ -1013,7 +1019,7 @@ bool IsScreenSelection(const NskryHostContext &context) {
 }
 
 bool StartInPlaceCapture(const NskryHostContext &context, bool hosted = false) {
-    if (!IsScreenSelection(context) || !context.capturedBitmap)
+    if ((!hosted && !IsScreenSelection(context)) || !context.capturedBitmap)
         return false;
     if (task || closing || starting || inPlace) {
         if (context.showNotification)
@@ -1024,6 +1030,17 @@ bool StartInPlaceCapture(const NskryHostContext &context, bool hosted = false) {
     overlay.Close();
     inPlace.emplace();
     inPlace->region = context.capturedRegion;
+    if (hosted && !IsScreenSelection(context)) {
+        BITMAP bitmap{};
+        if (!GetObjectW(context.capturedBitmap, sizeof(bitmap), &bitmap)) {
+            inPlace.reset();
+            return false;
+        }
+        // A floating preview scales to its host; the pixel dimensions follow
+        // the borrowed bitmap even if its on-screen window has been resized.
+        inPlace->region.right = inPlace->region.left + bitmap.bmWidth;
+        inPlace->region.bottom = inPlace->region.top + bitmap.bmHeight;
+    }
     inPlace->owner = context.mainHwnd;
     inPlace->returnFocus = context.selectionReturnHwnd;
     if (hosted) {
@@ -1031,7 +1048,7 @@ bool StartInPlaceCapture(const NskryHostContext &context, bool hosted = false) {
         inPlace->previewToken = context.selectionPreviewToken;
         inPlace->isPreviewCurrent = context.isSelectionPreviewCurrent;
         inPlace->completePreview = context.completeSelectionPreview;
-        if (context.structSize >= sizeof(context))
+        if (context.structSize >= NSKRY_HOST_CONTEXT_ADJACENT_PREVIEW_SIZE)
             inPlace->completeAdjacentPreview = context.completeAdjacentSelectionPreview;
     } else if (IsWindowVisible(inPlace->returnFocus) && !IsIconic(inPlace->returnFocus) &&
         GetForegroundWindow() != inPlace->returnFocus)
@@ -1051,6 +1068,43 @@ bool StartInPlaceCapture(const NskryHostContext &context, bool hosted = false) {
     return true;
 }
 
+struct QueuedFloatingPreview {
+    NskryHostContext context{};
+    TranslationBitmap bitmap;
+};
+std::deque<QueuedFloatingPreview> floatingPreviews;
+
+bool StartFloatingPreview(const NskryHostContext& context) {
+    if (!task && !closing && !starting && !inPlace) return StartInPlaceCapture(context, true);
+    // The active task's UI dispatch will start the next request. A modal
+    // confirmation without an active task has no completion dispatch.
+    if ((!taskDispatch && !inPlace) || !context.capturedBitmap) return false;
+    std::erase_if(floatingPreviews, [](const auto& request) {
+        return !request.context.isSelectionPreviewCurrent(request.context.selectionPreviewToken);
+    });
+    BITMAP size{};
+    if (!GetObjectW(context.capturedBitmap, sizeof(size), &size) ||
+        size.bmWidth < 1 || size.bmHeight < 1 || size.bmWidth > 4096 || size.bmHeight > 4096 ||
+        uint64_t(size.bmWidth) * size.bmHeight > 4194304 || floatingPreviews.size() >= 4) return false;
+    QueuedFloatingPreview request;
+    std::memcpy(&request.context, &context, (std::min)(sizeof(context), size_t(context.structSize)));
+    request.bitmap = CopyCapture(context.capturedBitmap);
+    if (!request.bitmap) return false;
+    request.context.capturedBitmap = static_cast<HBITMAP>(request.bitmap.get());
+    floatingPreviews.push_back(std::move(request));
+    return true;
+}
+
+void RunQueuedFloatingPreview() {
+    while (!task && !closing && !starting && !inPlace && !floatingPreviews.empty()) {
+        auto request = std::move(floatingPreviews.front());
+        floatingPreviews.pop_front();
+        const auto& context = request.context;
+        if (context.isSelectionPreviewCurrent(context.selectionPreviewToken) &&
+            !StartInPlaceCapture(context, true)) context.completeSelectionPreview(context.selectionPreviewToken, nullptr);
+    }
+}
+
 NskryPluginInfo info{sizeof(info),
                      NSKRY_PLUGIN_API_VERSION,
                      L"Translation",
@@ -1059,7 +1113,7 @@ NskryPluginInfo info{sizeof(info),
                      L"Nscry Team",
                      L"Experimental on-demand Chinese/English translation with optional online engines.",
                      nullptr,
-                     NSKRY_CAP_TOOLBAR_ACTION | NSKRY_CAP_POST_CAPTURE,
+                     NSKRY_CAP_TOOLBAR_ACTION | NSKRY_CAP_POST_CAPTURE | NSKRY_CAP_NO_HOST_D3D,
                      {}};
 } // namespace
 BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID) {
@@ -1203,7 +1257,13 @@ extern "C" NSKRY_API int32_t NSKRY_CALL nskry_plugin_preview_selection_v1(const 
         return 0;
     return StartInPlaceCapture(*context, true);
 }
+extern "C" NSKRY_API int32_t NSKRY_CALL nskry_plugin_preview_image_v1(const NskryHostContext *context) {
+    if (!context || context->structSize < NSKRY_HOST_CONTEXT_SELECTION_PREVIEW_SIZE ||
+        !context->completeSelectionPreview || !context->isSelectionPreviewCurrent) return 0;
+    try { return StartFloatingPreview(*context); } catch (...) { return 0; }
+}
 NSKRY_API void NSKRY_CALL nskry_plugin_shutdown() {
+    floatingPreviews.clear();
     task.reset();
     CloseTaskDispatch();
     inPlace.reset();

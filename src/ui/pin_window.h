@@ -1,4 +1,6 @@
 #pragma once
+#include "ui/floating_hover_fade.h"
+#include "ui/floating_image_preview.h"
 #include "ui/ui_preferences.h"
 #include "ui/annotation_toolbar_input.h"
 
@@ -36,8 +38,15 @@ public:
     [[nodiscard]] bool ShowInEditMode(bool requirePinDecision = false);
     [[nodiscard]] HWND Hwnd() const { return m_hwnd; }
     bool SetVisualSettings(WindowVisualSettings settings);
+    void SetHoverFade(const CapturePreferences& settings) { m_hoverFade.Configure(m_hwnd, settings); }
+
 
 private:
+    FloatingHoverFade m_hoverFade;
+    FloatingImagePreview m_imagePreview;
+    FloatingPreviewButtons m_previewButtons;
+    ToolbarTooltip m_quickTooltip;
+
     DesktopPalette m_palette = GetDesktopPalette();
     AnnotationToolbarInput m_toolbarInput;
     MosaicStrengthSlider m_mosaicSlider;
@@ -93,6 +102,7 @@ private:
     HWND             m_hTextEdit{};
     HWND             m_quickButtons[4]{};
     bool             m_quickActionsVisible{};
+    bool             m_quickActionsOverflow{};
     bool             m_hasInitialScreenRect{};
     bool             m_requiresPinDecision{};
     POINT            m_textEditPos{};

@@ -3,7 +3,7 @@ add_library(nskry_translate SHARED src/nskry_translate.cpp src/image_translation
 target_link_libraries(nskry_translate PRIVATE nskry_json)
 target_include_directories(nskry_translate PRIVATE "${CMAKE_SOURCE_DIR}/sdk" "${CMAKE_SOURCE_DIR}/src")
 target_compile_definitions(nskry_translate PRIVATE NSKRY_PLUGIN_EXPORTS UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN WINRT_LEAN_AND_MEAN)
-target_link_libraries(nskry_translate PRIVATE windowsapp ole32 user32 gdi32 shell32 advapi32 crypt32 winhttp comdlg32 comctl32 shcore)
+target_link_libraries(nskry_translate PRIVATE gdiplus dwmapi windowsapp ole32 user32 gdi32 shell32 advapi32 crypt32 winhttp comdlg32 comctl32 shcore)
 if(MSVC)
     target_compile_options(nskry_translate PRIVATE /utf-8)
 endif()

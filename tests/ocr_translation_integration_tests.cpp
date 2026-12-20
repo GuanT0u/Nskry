@@ -1,3 +1,4 @@
+#include <atomic>
 #include "test_ocr_provider.h"
 #include <thread>
 #include "core/plugin_manager.h"
@@ -248,6 +249,49 @@ int wmain(int argc, wchar_t **argv) {
     runtime.ReleaseImageRecognition(ticket);
     ok = runtime.ShowPluginSettings(translation.id, nullptr) &&
          runtime.ExecutePlugin(translation.id, context) && ok;
+    ok = Pump([&] { return IsWindowEnabled(GetDlgItem(Own(L"NskryTranslateV1"), 1)); }) && ok;
+    SendMessageW(Own(L"NskryTranslateV1"), WM_CLOSE, 0, 0);
+    constexpr wchar_t translationKey[] = L"Software\\Nskry\\Plugins\\nskry-translate";
+    const auto modelRootBytes = static_cast<DWORD>((wcslen(argv[3]) + 1) * sizeof(wchar_t));
+    ok = RegSetKeyValueW(HKEY_CURRENT_USER, translationKey, L"ModelRoot", REG_SZ, argv[3], modelRootBytes) == ERROR_SUCCESS && ok;
+    const DWORD offlineEngine = 0;
+    ok = RegSetKeyValueW(HKEY_CURRENT_USER, translationKey, L"PreferredProviderV1", REG_DWORD,
+                         &offlineEngine, sizeof(offlineEngine)) == ERROR_SUCCESS && ok;
+    context.showNotification = [](const wchar_t* message, int) { std::wcout << L"Floating result status: " << message << L'\n'; };
+    static std::atomic_bool pending[2]{};
+    static bool delivered[2]{};
+    context.isSelectionPreviewCurrent = [](uint64_t token) -> int32_t {
+        return token < 2 && pending[token].load();
+    };
+    context.completeImageTextPreview = [](uint64_t token, const NskryOcrLayoutV1* layout) -> int32_t {
+        if (token >= 2) return 0;
+        delivered[token] = layout && layout->wordCount &&
+            std::wstring_view(layout->text, layout->length).find(L"world") != std::wstring_view::npos;
+        pending[token] = false;
+        return 1;
+    };
+    context.completeSelectionPreview = [](uint64_t token, HBITMAP result) -> int32_t {
+        if (token >= 2) return 0;
+        BITMAP output{};
+        delivered[token] = result && GetObjectW(result, sizeof(output), &output) &&
+            output.bmWidth == 480 && output.bmHeight == 100;
+        pending[token] = false;
+        return 1;
+    };
+    const auto twoPreviews = [&](const auto& plugin) {
+        for (uint64_t token = 0; token < 2; ++token) {
+            pending[token] = true;
+            delivered[token] = false;
+            context.selectionPreviewToken = token;
+            if (!runtime.PreviewImage(plugin, context)) pending[token] = false;
+        }
+        return Pump([] { return !pending[0] && !pending[1]; }) && delivered[0] && delivered[1];
+    };
+    const bool inlineOcr = twoPreviews(ocr.id) && !Own(L"NskryOcrResult") && !Own(L"NskryOcrProgress");
+    const bool inlineTranslation = twoPreviews(translation.id) && !Own(L"NskryTranslateV1");
+    std::cout << "Two floating image results per plugin, OCR layouts=" << inlineOcr
+              << ", offline translated bitmaps=" << inlineTranslation << '\n';
+    ok = inlineOcr && inlineTranslation && ok;
     runtime.Shutdown();
     ok = !Own(L"NskryTranslateV1") && !Own(L"NskryOcrResult") && ok;
     std::cout << "Real OCR → host → translation (no second OCR), optional disable/enable/close=" << ok

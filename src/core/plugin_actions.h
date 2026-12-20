@@ -19,6 +19,8 @@ struct PluginToolbarAction {
 struct PluginImageAction {
     std::wstring id;
     std::wstring label;
+    PluginToolbarIcon icon;
+    bool preview{};
 };
 
 } // namespace nskry

@@ -5,15 +5,18 @@
 #include <wincodec.h>
 #include <winrt/base.h>
 namespace nskry::record {
-// Private worker-only streaming encoder. One indexed frame and one previous
+// Streaming encoder shared by the recording worker and standalone editor. One indexed frame and one previous
 // BGRA frame for palette reuse; no animation cache or external model.
 class GifEncoder {
   public:
     void Open(const std::wstring &path, UINT width, UINT height, volatile LONG *created);
+    void OpenComparison(const std::wstring &path, UINT width, UINT height, volatile LONG *created);
     void Write(const uint8_t *bgra, int64_t time, int64_t duration);
     void Finalize();
 
   private:
+    void Initialize(const std::wstring &path, UINT width, UINT height, volatile LONG *created);
+    UINT m_limit = 1200;
     void Quantize(const uint8_t *bgra);
     winrt::com_ptr<IWICImagingFactory> m_factory;
     winrt::com_ptr<IStream> m_stream;

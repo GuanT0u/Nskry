@@ -20,6 +20,7 @@ namespace nskry {
 
 struct PluginEntry {
     HMODULE hModule = nullptr;
+    bool needsHostD3D = true;
     std::wstring id;
     decltype(&nskry_plugin_execute) fnExecute = nullptr;
     decltype(&nskry_plugin_shutdown) fnShutdown = nullptr;
@@ -79,6 +80,7 @@ class PluginManager {
     bool IsLoaded(const std::wstring &pluginId) const;
     std::vector<PluginToolbarAction> GetEnabledToolbarActions(LANGID language = 0) const;
     bool IsCaptureActionAvailable(const std::wstring &pluginId, const std::wstring &actionId) const;
+    bool PreviewImage(const std::wstring &pluginId, const NskryHostContext &context);
     bool PreviewSelection(const std::wstring &pluginId, const NskryHostContext &context);
     std::vector<PluginImageAction> GetEnabledImageActions() const;
     std::vector<ShortcutDefinition> GetShortcutDefinitions() const;
@@ -96,6 +98,7 @@ class PluginManager {
     }
 
     void NotifyUiPreferences(HMODULE module) const;
+    bool Preview(const std::wstring &pluginId, NskryHostContext context, const char *exportName);
     bool LoadPlugin(const PluginRecord &record);
     PluginEntry::InputReport ConfigureInput(PluginEntry &entry, const PluginRecord &record);
 

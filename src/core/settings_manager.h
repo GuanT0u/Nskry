@@ -4,6 +4,7 @@
 #include <unordered_map>
 #include "core/window_visual_settings.h"
 #include "core/input_settings.h"
+#include "core/capture_preferences.h"
 
 namespace nskry {
 
@@ -13,6 +14,7 @@ struct UserSettings {
     bool notifications = true;
     bool showStartupHint = true;
     bool hideMonitorOnSourceFocus = false;
+    CapturePreferences capture;
     WindowVisualSettings visuals;
     InteractionStyle interaction;
     std::unordered_map<std::wstring,std::wstring> shortcuts;
@@ -42,6 +44,7 @@ public:
     const std::wstring& Language() const { return m_language; }
     const std::wstring& Theme() const { return m_theme; }
     const InteractionStyle& Interaction()const{return m_interaction;}
+    const CapturePreferences& Capture() const { return m_capture; }
 
 private:
     SettingsManager();
@@ -54,6 +57,7 @@ private:
     bool m_notifications = true;
     bool m_showStartupHint = true;
     bool m_hideMonitorOnSourceFocus = false;
+    CapturePreferences m_capture;
     WindowVisualSettings m_visuals;
     InteractionStyle m_interaction;
     std::wstring m_theme = L"system";

@@ -40,7 +40,10 @@ add_executable(Nscry WIN32
     src/ui/window_visual_style.cpp
     src/ui/pin_window.cpp
     src/ui/long_image_crop_window.cpp
+    src/interop/element_hit_test.cpp
+    src/ui/floating_image_preview.cpp
     src/ui/precision_loupe.cpp
+    src/ui/snap_backdrop.cpp
     src/ui/selection_window.cpp
     src/ui/toolbar_accessibility.cpp
     src/ui/settings/settings_window.cpp
@@ -78,7 +81,7 @@ if (MSVC)
     target_compile_options(Nscry PRIVATE /utf-8)
 endif()
 
-target_link_libraries(Nscry PRIVATE
+target_link_libraries(Nscry PRIVATE ole32
     nskry_plugin_runtime
     d3d11
     dxgi
@@ -101,7 +104,7 @@ target_link_libraries(Nscry PRIVATE
 target_precompile_headers(Nscry PRIVATE src/pch.h)
 
 # Official plugins use the same packaged form that Settings and Setup consume.
-set(nskry_plugins nskry_scroll nskry_ocr nskry_ocr_provider nskry_record nskry_translate)
+set(nskry_plugins nskry_scroll nskry_ocr nskry_ocr_provider nskry_record nskry_translate nskry_qr nskry_editor)
 foreach(plugin IN LISTS nskry_plugins)
     string(REPLACE "_" "-" directory "${plugin}")
     add_subdirectory("plugins/${directory}")
@@ -157,8 +160,8 @@ if (BUILD_TESTING)
     endif()
     add_test(NAME NskryInputSettingsTests COMMAND NskryInputSettingsTests)
     set_tests_properties(NskryInputSettingsTests PROPERTIES TIMEOUT 15)
-    add_executable(NskryMonitorFrameTests tests/monitor_frame_tests.cpp
-        src/capture/d3d_device.cpp src/capture/capture_session.cpp src/ui/pip_window.cpp src/ui/window_visual_style.cpp
+    add_executable(NskryMonitorFrameTests src/capture/gpu_region_readback.cpp tests/monitor_frame_tests.cpp
+        src/capture/d3d_device.cpp src/capture/capture_session.cpp src/ui/floating_image_preview.cpp src/ui/pip_window.cpp src/ui/window_visual_style.cpp
         src/ui/image_action.cpp src/ui/annotation/annotation_engine.cpp src/ui/toolbar_accessibility.cpp
         src/core/settings_manager.cpp)
     target_link_libraries(NskryMonitorFrameTests PRIVATE nskry_json)
@@ -171,6 +174,11 @@ if (BUILD_TESTING)
         msimg32 gdiplus comctl32 comdlg32 shell32 oleacc oleaut32)
     add_test(NAME NskryMonitorFrameTests COMMAND NskryMonitorFrameTests)
     set_tests_properties(NskryMonitorFrameTests PROPERTIES TIMEOUT 30 RUN_SERIAL TRUE)
+    # Opt-in desktop probe. Requires the tray instance slot and briefly opens the selection overlay.
+    add_executable(NskryTrayPipProbe EXCLUDE_FROM_ALL tests/tray_pip_probe.cpp)
+    target_compile_definitions(NskryTrayPipProbe PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+    target_link_libraries(NskryTrayPipProbe PRIVATE user32 psapi)
+    add_dependencies(NskryTrayPipProbe Nscry)
     add_executable(NskryResourceFeatureTests tests/resource_feature_tests.cpp src/core/image_edit_model.cpp)
     target_include_directories(NskryResourceFeatureTests PRIVATE src)
     target_compile_definitions(NskryResourceFeatureTests PRIVATE NOMINMAX UNICODE _UNICODE)
@@ -240,8 +248,8 @@ if (BUILD_TESTING)
         src/ui/settings/input_page.cpp src/ui/settings/interaction_page.cpp
         src/core/image_edit_model.cpp
         src/ui/window_visual_style.cpp src/core/monitor_visibility_controller.cpp src/core/settings_manager.cpp
-        src/ui/precision_loupe.cpp src/ui/image_action.cpp src/core/plugin_update_policy.cpp
-        src/ui/selection_window.cpp src/ui/pin_window.cpp
+        src/interop/element_hit_test.cpp src/ui/precision_loupe.cpp src/ui/image_action.cpp src/core/plugin_update_policy.cpp
+        src/ui/selection_window.cpp src/ui/snap_backdrop.cpp src/ui/floating_image_preview.cpp src/ui/pin_window.cpp
         src/ui/toolbar_accessibility.cpp src/ui/annotation/annotation_engine.cpp src/interop/window_enumerator.cpp)
     if(NSKRY_ICON_RES)
         target_sources(NskryHostPluginUiTests PRIVATE "${NSKRY_ICON_RES}")
@@ -254,7 +262,7 @@ if (BUILD_TESTING)
     if (MSVC)
         target_compile_options(NskryHostPluginUiTests PRIVATE /utf-8)
     endif()
-    target_link_libraries(NskryHostPluginUiTests PRIVATE oleacc oleaut32 user32 gdi32 msimg32 comctl32 comdlg32 shell32 winhttp gdiplus dwmapi)
+    target_link_libraries(NskryHostPluginUiTests PRIVATE ole32 oleacc oleaut32 user32 gdi32 msimg32 comctl32 comdlg32 shell32 winhttp gdiplus dwmapi)
     add_test(NAME NskryHostPluginUiTests COMMAND NskryHostPluginUiTests)
     set_tests_properties(NskryHostPluginUiTests PROPERTIES TIMEOUT 45 RUN_SERIAL TRUE)
     add_library(NskryPluginRuntimeFixture SHARED tests/plugin_runtime_fixture.cpp)

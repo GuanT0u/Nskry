@@ -7,6 +7,8 @@
 #include <mutex>
 #include <windows.h>
 #include "ui/image_action.h"
+#include "ui/editor_annotations.h"
+#include "ui/annotation_toolbar_items.h"
 #include "core/image_edit_model.h"
 
 namespace nskry {
@@ -17,13 +19,12 @@ namespace nskry {
 // host callback rather than depending on this private C++ class.
 class LongImageCropWindow {
 public:
-    using ApplyCallback = std::function<void(HBITMAP, int, int)>;
     using CloseCallback = std::function<void()>;
     using ExportCallback = std::function<bool(HWND, HBITMAP, int, int)>;
 
-    // Takes ownership of bitmap.  apply receives ownership of its bitmap.
+    // Takes ownership of bitmap.
     LongImageCropWindow(HBITMAP bitmap, int width, int height,
-                        ApplyCallback apply, CloseCallback closed,
+                        CloseCallback closed,
                         ImageActions imageActions = {},
                         ExportCallback copy = {}, ExportCallback save = {});
     ~LongImageCropWindow();
@@ -36,13 +37,13 @@ public:
     HWND Hwnd() const { return m_hwnd; }
 
 private:
-    ToolbarTooltip m_historyTooltip;
+    ToolbarTooltip m_tooltip;
     DesktopPalette m_palette = GetDesktopPalette();
     HFONT m_uiFont{};
     int Dip(int value) const;
     void RefreshFont();
     friend struct ImageEditorTestAccess;
-    enum class DragHandle { None, Top, Bottom, Left, Right, Pan, OcrArea, Cut };
+    enum class DragHandle { None, Top, Bottom, Left, Right, Pan, OcrArea, Cut, Annotation };
 
     static LRESULT CALLBACK WndProc(HWND, UINT, WPARAM, LPARAM);
     LRESULT HandleMessage(HWND, UINT, WPARAM, LPARAM);
@@ -59,7 +60,14 @@ private:
     POINT SourcePointFromClient(POINT point) const;
     HBITMAP CreateCroppedBitmap() const;
     HBITMAP CreateRegionBitmap(RECT source) const;
-    void ApplyCrop();
+    void SelectTool(ToolType tool);
+    void LayoutOptions(RECT client);
+    void History(bool redo);
+    void OpenText(POINT origin, const AnnotationEngine::TextTarget* target = nullptr);
+    void CommitText();
+    void UpdateDraft();
+    void RefreshShadowButtons();
+    int HandleRadius() const;
     void ExportCrop(bool save);
     void RunImageAction(size_t actionIndex);
     void SetCutMode(int mode);
@@ -76,7 +84,6 @@ private:
     HWND m_copyButton{};
     HWND m_saveButton{};
     HBITMAP m_bitmap{};
-    ImageEditModel m_model;
     int m_cutMode{}, m_cutFirst{}, m_cutSecond{}; // 1 rows, 2 columns; pending only
     bool m_hasCut{};
     bool m_cutMovingFirst{};
@@ -101,7 +108,13 @@ private:
     int m_zoomFocusY{};
     double m_viewTopY{};       // Source-space y at the top of the zoomed viewport.
     double m_viewLeftX{};
-    ApplyCallback m_apply;
+    EditorAnnotations m_annotations;
+    std::vector<AnnotationToolbarItem> m_options;
+    MosaicStrengthSlider m_strength;
+    HWND m_edit{};
+    std::optional<AnnotationEngine::TextDraft> m_draft;
+    POINT m_textOrigin{};
+    std::optional<size_t> m_textIndex;
     CloseCallback m_closed;
     ImageActions m_imageActions;
     ExportCallback m_copy;

@@ -14,7 +14,7 @@
     "load_policy": "on_demand"
   },
   "capabilities": ["toolbar_action", "post_capture"],
-  "extensions": {"ocr_layout_client": 1, "text_translation_client": 1},
+  "extensions": {"image_preview": 1, "ocr_layout_client": 1, "text_translation_client": 1},
   "shortcuts": [
     {"id":"launch","label":"Recognize a selected region","scope":"capture","default":"","general_jump":true},
     {"id":"copy","label":"Copy selected text","scope":"key","default":"Ctrl+C"},

@@ -13,11 +13,11 @@ public:
     /// Enumerate all visible, non-cloaked, non-tool application windows.
     /// Returned list is ordered by z-order (foreground first).
     static std::vector<WindowInfo> GetAllVisibleWindows();
+    static RECT GetAccurateBounds(HWND hwnd);
 
 private:
     static BOOL CALLBACK EnumProc(HWND hwnd, LPARAM lParam);
     static bool IsAppWindow(HWND hwnd);
-    static RECT GetAccurateBounds(HWND hwnd);
     static std::wstring GetTitle(HWND hwnd);
 };
 

@@ -1,0 +1,19 @@
+{
+  "manifest_version": 1,
+  "id": "nskry-editor",
+  "name": "Extended Editor",
+  "toolbar_label_zh_cn": "扩展编辑器",
+  "toolbar_icon": [[[2,3],[11,3],[11,6]],[[2,3],[2,11],[5,11]],[[6,7],[14,7],[14,14],[6,14],[6,7]],[[8,12],[10,10],[12,12]]],
+  "version": "0.4.5",
+  "author": "Nscry Team",
+  "description": "Arrange, compare and annotate screenshots on a shared canvas.",
+  "runtime": {"entry": "nskry-editor.dll", "architecture": "x64", "api_version": 2, "load_policy": "on_demand"},
+  "capabilities": ["toolbar_action"],
+  "extensions": {"commands": 1},
+  "shortcuts": [
+    {"id":"launch","label":"Capture to extended editor","scope":"capture","default":"","general_jump":true},
+    {"id":"recent","label":"Open recent edits","scope":"command","load_on_command":true,"general_jump":true},
+    {"id":"restore","label":"Restore last edit","scope":"command","load_on_command":true,"general_jump":true}
+  ],
+  "compatibility": {"nskry_min":"0.5.3","nskry_max":null}
+}

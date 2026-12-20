@@ -11,6 +11,7 @@
 #include <memory>
 #include <optional>
 #include "ui/settings/input_page.h"
+#include "ui/settings/capture_fields.h"
 #include "ui/settings/interaction_page.h"
 
 namespace nskry {
@@ -58,6 +59,7 @@ private:
     static LRESULT CALLBACK PageProc(HWND, UINT, WPARAM, LPARAM);
     LRESULT HandleMessage(UINT msg, WPARAM wp, LPARAM lp);
     void CreateControls();
+    void CreateEffects();
     void SelectPage(int page);
     void RefreshFromServices();
     void RefreshPluginList();
@@ -69,10 +71,11 @@ private:
     bool ConfirmSettingsClose();
     void OfferPluginRestart(bool stagedUpdate);
     UserSettings ReadSettingsDraft(bool commit = false) const;
+    void SyncCaptureControls();
     void RefreshDirtyState();
     void ApplyUiFont();
     void PaintBackground(HWND surface, HDC dc) const;
-    void PositionPage();
+    void PositionPage(bool layout = false);
     bool RouteWheel(const MSG &message);
     static LRESULT CALLBACK NavigationProc(HWND, UINT, WPARAM, LPARAM, UINT_PTR, DWORD_PTR);
     void PaintNavigation(HWND window, HDC dc) const;
@@ -98,12 +101,14 @@ private:
     HWND m_tab{}, m_viewport{}, m_pageContent{};
     HWND m_runAtStartup{}, m_notifications{}, m_theme{}, m_language{};
     HWND m_hideMonitor{};
+    CaptureFields m_captureFields;
+    CapturePreferences m_captureDraft;
     HWND m_shadowEnabled{}, m_shadowPreset{}, m_cornersEnabled{}, m_cornerPreset{}, m_cornerMode{};
     HWND m_visualSliders[6]{}, m_visualValues[6]{};
     std::vector<HWND> m_visualControls;
     WindowVisualSettings m_visualDraft;
     UserSettings m_appliedDraft;
-    std::unique_ptr<InputPage> m_inputPage,m_jumpPage;
+    std::unique_ptr<InputPage> m_inputPage;
     std::unique_ptr<InteractionPage> m_interactionPage;
     HWND m_pluginList{}, m_pluginToggle{}, m_pluginUninstall{}, m_pluginInstall{}, m_pluginCheckUpdates{};
     HWND m_pluginDetails{}, m_officialPlugins{}, m_thirdPartyPolicy{};
@@ -115,7 +120,10 @@ private:
     DesktopPalette m_palette = GetDesktopPalette();
     int m_scrollX{}, m_scrollY{}, m_contentWidth{}, m_contentHeight{};
     int m_wheelRemainder{};
-    RECT m_generalCards[2]{};
+    struct QuickKey { HWND label, button; size_t card; };
+    std::vector<QuickKey> m_quickKeys;
+    std::vector<RECT> m_generalCards;
+    HWND m_detect{}, m_returnSource{}, m_search{};
     enum class EffectRole { Label, Toggle, Choice, Slider, Value, Help };
     struct EffectPlacement {
         HWND control;

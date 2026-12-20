@@ -35,12 +35,12 @@ inline bool IsAnnotationDeleteKey(UINT message, WPARAM key) {
 inline LRESULT CALLBACK CoreKeyRelay(HWND w, UINT m, WPARAM p, LPARAM l, UINT_PTR id, DWORD_PTR parent) {
     if (m == WM_KEYDOWN || m == WM_SYSKEYDOWN) {
         const bool editor = id == UINT_PTR(ButtonKeyContext::ImageEditor);
-        if (!editor && IsAnnotationDeleteKey(m, p)) {
+        if (IsAnnotationDeleteKey(m, p)) {
             SendMessageW(HWND(parent), m, p, l);
             return 0;
         }
         for (const auto *shortcutId :
-             editor ? std::initializer_list<const wchar_t *>{L"core.editor.cancel", L"core.editor.confirm"}
+             editor ? std::initializer_list<const wchar_t *>{L"core.editor.cancel", L"core.editor.confirm", L"core.undo", L"core.redo"}
                     : std::initializer_list<const wchar_t *>{L"core.cancel", L"core.undo", L"core.redo"})
             if (Shortcut(shortcutId, UINT(p))) {
                 SendMessageW(HWND(parent), m, p, l);
@@ -126,6 +126,7 @@ inline void SelectionBorder(HDC dc, RECT rect) {
         pen.SetDashPattern(dashPattern, 2);
     }
     pen.SetAlignment(Gdiplus::PenAlignmentInset);
+    ::InflateRect(&rect, s.borderWidth, s.borderWidth);
     g.DrawRectangle(&pen, Gdiplus::Rect(int(rect.left), int(rect.top), int((std::max)(0L, rect.right - rect.left - 1)),
                                         int((std::max)(0L, rect.bottom - rect.top - 1))));
 }

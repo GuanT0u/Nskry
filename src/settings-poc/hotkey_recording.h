@@ -18,7 +18,7 @@ public:
     HotkeyRecording(BeginCapture begin, EndCapture end, SetStatus status);
     bool Active() const { return m_capture.has_value(); }
     void Bind(const winrt::Microsoft::UI::Xaml::Controls::Button& button,
-              const winrt::Microsoft::UI::Xaml::Controls::TextBox& edit, input::Kind kind, bool chinese);
+              const winrt::Microsoft::UI::Xaml::Controls::TextBox& edit, input::Kind kind, bool chinese, bool showValue = false);
     void BindWheel(const winrt::Microsoft::UI::Xaml::Controls::StackPanel& panel);
     void BeginCompleted(bool accepted);
     void Stop();
@@ -30,6 +30,7 @@ private:
         input::Kind kind;
         bool chinese;
         input::Recorder keys;
+        bool showValue{};
         bool ready{};
     };
 

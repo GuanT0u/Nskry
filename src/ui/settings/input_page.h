@@ -4,8 +4,10 @@
 namespace nskry {
 class InputPage {
   public:
-    InputPage(HWND parent, std::vector<ShortcutDefinition> definitions, bool jumps, std::function<void(bool)> recording,
-              std::function<void(const std::wstring &)> navigate);
+    InputPage(HWND parent, std::vector<ShortcutDefinition> definitions, std::function<void(bool)> recording);
+    void Filter(std::wstring_view query);
+    void BindKey(HWND button, const std::wstring& id);
+    bool StartInline(HWND button);
     ~InputPage();
     int ContentHeight() const { return m_height; }
     void EnsureVisible(HWND control);
@@ -23,18 +25,21 @@ class InputPage {
     friend struct InputPageTestAccess;
     struct Row {
         ShortcutDefinition definition;
-        HWND label{}, display{}, edit{}, record{}, type{}, remove{};
+        HWND label{}, display{}, edit{}, type{}, remove{}, key{};
         int y{};
     };
     struct Heading {
         HWND hwnd{};
         int y{};
         size_t rowsBefore{};
+        std::wstring title;
     };
-    int RowTop(size_t i) const { return m_rows[i].y + static_cast<int>(i) * m_extraRowHeight; }
+    int RowTop(size_t i) const { return m_rows[i].y; }
     static LRESULT CALLBACK Proc(HWND, UINT, WPARAM, LPARAM);
     static LRESULT CALLBACK EditProc(HWND, UINT, WPARAM, LPARAM, UINT_PTR, DWORD_PTR);
     LRESULT Handle(UINT, WPARAM, LPARAM);
+    void Reflow();
+    bool m_filterDirty{true};
     void Layout();
     void Scroll(int);
     void TypeDone(size_t);
@@ -45,11 +50,13 @@ class InputPage {
     HFONT m_font{}; // Shared settings font. The window owns its lifetime.
     std::vector<Row> m_rows;
     std::vector<Heading> m_headings;
-    bool m_jumps{};
-    int m_scroll{}, m_height{}, m_baseHeight{}, m_extraRowHeight{}, m_recording = -1, m_flashRow = -1, m_flashPhase{};
+    HWND m_inline{}, m_empty{};
+    static LRESULT CALLBACK KeyProc(HWND, UINT, WPARAM, LPARAM, UINT_PTR, DWORD_PTR);
+    void UpdateKey(Row& row);
+    std::wstring m_query;
+    int m_scroll{}, m_height{}, m_extraRowHeight{}, m_recording = -1, m_flashRow = -1, m_flashPhase{};
     input::Recorder m_recorder;
     std::unordered_map<std::wstring, std::wstring> m_values;
     std::function<void(bool)> m_recordState;
-    std::function<void(const std::wstring &)> m_navigate;
 };
 } // namespace nskry

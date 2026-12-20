@@ -4,8 +4,10 @@
 #include <vector>
 #include <array>
 #include <memory>
+#include <functional>
 #include <string>
 #include <cmath>
+#include <cstdint>
 #include <algorithm>
 
 namespace Gdiplus { using std::min; using std::max; }
@@ -21,7 +23,8 @@ enum class ToolType {
     Pen,
     Mosaic,
     Text,
-    Line
+    Line,
+    Number
 };
 
 struct ToolStyle {
@@ -46,11 +49,19 @@ inline bool NearAnnotationSegment(POINT point, POINT a, POINT b, int tolerance) 
 
 class AnnotationShape {
 public:
+    bool shadow = false;
+    static Gdiplus::Color Ink(COLORREF color, bool shade) {
+        return shade ? Gdiplus::Color(115, 0, 0, 0) :
+                       Gdiplus::Color(255, GetRValue(color), GetGValue(color), GetBValue(color));
+    }
+
     virtual ~AnnotationShape() = default;
-    virtual void Draw(Gdiplus::Graphics& g, HDC hdcBase, int baseOffsetX, int baseOffsetY, int baseW, int baseH) = 0;
+    virtual void Draw(Gdiplus::Graphics& g, HDC hdcBase, int baseOffsetX, int baseOffsetY, int baseW, int baseH, bool shade = false) = 0;
     virtual std::unique_ptr<AnnotationShape> Clone() const = 0;
     virtual RECT Bounds() const = 0;
     virtual void SetBoundsFrom(const AnnotationShape& before, RECT bounds) = 0;
+    // Conservative overhang past Bounds() for fast viewport clip culling.
+    virtual int InkMargin() const { return 4; }
 
     virtual bool HitTest(POINT point, int tolerance) const {
         auto bounds = Bounds();
@@ -70,6 +81,13 @@ public:
         auto bounds = before.Bounds();
         if (handle < 0) {
             ::OffsetRect(&bounds, delta.x, delta.y);
+        } else if (handle >= 4) {
+            switch (handle) {
+            case 4: bounds.left = (std::min)(bounds.right - 4, bounds.left + delta.x); break;
+            case 5: bounds.right = (std::max)(bounds.left + 4, bounds.right + delta.x); break;
+            case 6: bounds.top = (std::min)(bounds.bottom - 4, bounds.top + delta.y); break;
+            case 7: bounds.bottom = (std::max)(bounds.top + 4, bounds.bottom + delta.y); break;
+            }
         } else {
             if (handle & 1) bounds.right = (std::max)(bounds.left + 4, bounds.right + delta.x);
             else bounds.left = (std::min)(bounds.right - 4, bounds.left + delta.x);
@@ -120,6 +138,8 @@ public:
     RectShape(POINT start, POINT end, COLORREF col, int width, bool isFilled)
         : BoundedAnnotation(start, end), color(col), strokeWidth(width), filled(isFilled) {}
 
+    int InkMargin() const override { return (strokeWidth + 1) / 2 + 4; }
+
     bool HitTest(POINT point, int tolerance) const override {
         if (filled) return AnnotationShape::HitTest(point, tolerance);
         const auto [left, top, right, bottom] = Bounds();
@@ -130,14 +150,14 @@ public:
                NearAnnotationSegment(point, {left, bottom}, {left, top}, reach);
     }
 
-    void Draw(Gdiplus::Graphics& g, HDC /*hdcBase*/, int /*baseOffsetX*/, int /*baseOffsetY*/, int /*baseW*/, int /*baseH*/) override {
+    void Draw(Gdiplus::Graphics& g, HDC /*hdcBase*/, int /*baseOffsetX*/, int /*baseOffsetY*/, int /*baseW*/, int /*baseH*/, bool shade = false) override {
         int x = (std::min)(startPt.x, endPt.x);
         int y = (std::min)(startPt.y, endPt.y);
         int w = std::abs(endPt.x - startPt.x);
         int h = std::abs(endPt.y - startPt.y);
         if (w <= 0 || h <= 0) return;
 
-        Gdiplus::Color gdiColor(255, GetRValue(color), GetGValue(color), GetBValue(color));
+        const auto gdiColor = Ink(color, shade);
         if (filled) {
             Gdiplus::SolidBrush brush(gdiColor);
             g.FillRectangle(&brush, x, y, w, h);
@@ -165,14 +185,16 @@ public:
     EllipseShape(POINT start, POINT end, COLORREF col, int width, bool isFilled)
         : BoundedAnnotation(start, end), color(col), strokeWidth(width), filled(isFilled) {}
 
-    void Draw(Gdiplus::Graphics& g, HDC /*hdcBase*/, int /*baseOffsetX*/, int /*baseOffsetY*/, int /*baseW*/, int /*baseH*/) override {
+    int InkMargin() const override { return (strokeWidth + 1) / 2 + 4; }
+
+    void Draw(Gdiplus::Graphics& g, HDC /*hdcBase*/, int /*baseOffsetX*/, int /*baseOffsetY*/, int /*baseW*/, int /*baseH*/, bool shade = false) override {
         int x = (std::min)(startPt.x, endPt.x);
         int y = (std::min)(startPt.y, endPt.y);
         int w = std::abs(endPt.x - startPt.x);
         int h = std::abs(endPt.y - startPt.y);
         if (w <= 0 || h <= 0) return;
 
-        Gdiplus::Color gdiColor(255, GetRValue(color), GetGValue(color), GetBValue(color));
+        const auto gdiColor = Ink(color, shade);
         if (filled) {
             Gdiplus::SolidBrush brush(gdiColor);
             g.FillEllipse(&brush, x, y, w, h);
@@ -211,6 +233,10 @@ public:
     ArrowShape(POINT start, POINT end, COLORREF col, int width)
         : SegmentAnnotation(start, end), color(col), strokeWidth(width) {}
 
+    int InkMargin() const override {
+        return static_cast<int>(std::ceil((std::max)(12.0, strokeWidth * 4.5))) + strokeWidth + 4;
+    }
+
     bool HitTest(POINT point, int tolerance) const override {
         if (!AnnotationShape::HitTest(point, tolerance + (std::max)(6, 2 * strokeWidth) + 1))
             return false;
@@ -225,10 +251,10 @@ public:
         return path.IsVisible(x, y) || path.IsOutlineVisible(x, y, &hitPen);
     }
 
-    void Draw(Gdiplus::Graphics& g, HDC /*hdcBase*/, int /*baseOffsetX*/, int /*baseOffsetY*/, int /*baseW*/, int /*baseH*/) override {
+    void Draw(Gdiplus::Graphics& g, HDC /*hdcBase*/, int /*baseOffsetX*/, int /*baseOffsetY*/, int /*baseW*/, int /*baseH*/, bool shade = false) override {
         const auto geometry = Outline();
         if (!geometry.valid) return;
-        Gdiplus::Color gdiColor(255, GetRValue(color), GetGValue(color), GetBValue(color));
+        const auto gdiColor = Ink(color, shade);
         Gdiplus::Pen pen(gdiColor, static_cast<Gdiplus::REAL>(strokeWidth));
         pen.SetStartCap(Gdiplus::LineCapRound);
         pen.SetEndCap(Gdiplus::LineCapRound);
@@ -275,18 +301,34 @@ public:
     int                strokeWidth = 3;
 
     PenShape(POINT firstPt, COLORREF col, int width)
-        : color(col), strokeWidth(width) {
+        : color(col), strokeWidth(width),
+          m_bounds{firstPt.x, firstPt.y, firstPt.x, firstPt.y}, m_boundsValid(true) {
         points.push_back(firstPt);
     }
 
+    int InkMargin() const override { return (strokeWidth + 1) / 2 + 4; }
+
     void AddPoint(POINT pt) {
         points.push_back(pt);
+        if (m_boundsValid) {
+            m_bounds.left = (std::min)(m_bounds.left, pt.x);
+            m_bounds.top = (std::min)(m_bounds.top, pt.y);
+            m_bounds.right = (std::max)(m_bounds.right, pt.x);
+            m_bounds.bottom = (std::max)(m_bounds.bottom, pt.y);
+        }
     }
 
-    void Draw(Gdiplus::Graphics& g, HDC /*hdcBase*/, int /*baseOffsetX*/, int /*baseOffsetY*/, int /*baseW*/, int /*baseH*/) override {
+    void SetCachedBounds(RECT bounds) noexcept {
+        m_bounds = bounds;
+        m_boundsValid = true;
+    }
+
+    void InvalidateBounds() noexcept { m_boundsValid = false; }
+
+    void Draw(Gdiplus::Graphics& g, HDC /*hdcBase*/, int /*baseOffsetX*/, int /*baseOffsetY*/, int /*baseW*/, int /*baseH*/, bool shade = false) override {
         if (points.empty()) return;
 
-        Gdiplus::Color gdiColor(255, GetRValue(color), GetGValue(color), GetBValue(color));
+        const auto gdiColor = Ink(color, shade);
         Gdiplus::Pen pen(gdiColor, static_cast<Gdiplus::REAL>(strokeWidth));
         pen.SetStartCap(Gdiplus::LineCapRound);
         pen.SetEndCap(Gdiplus::LineCapRound);
@@ -309,6 +351,8 @@ public:
     }
 
     RECT Bounds() const override {
+        if (m_boundsValid) return m_bounds;
+        if (points.empty()) return {};
         auto bounds = AnnotationBounds(points.front(), points.front());
         for (const auto point : points) {
             bounds.left = (std::min)(bounds.left, point.x);
@@ -316,6 +360,8 @@ public:
             bounds.right = (std::max)(bounds.right, point.x);
             bounds.bottom = (std::max)(bounds.bottom, point.y);
         }
+        m_bounds = bounds;
+        m_boundsValid = true;
         return bounds;
     }
     bool HitTest(POINT point, int tolerance) const override {
@@ -333,23 +379,33 @@ public:
             points[i] = {bounds.left + ::MulDiv(p.x - old.left, bounds.right - bounds.left, (std::max)(1L, old.right - old.left)),
                          bounds.top + ::MulDiv(p.y - old.top, bounds.bottom - bounds.top, (std::max)(1L, old.bottom - old.top))};
         }
+        m_boundsValid = false;
     }
 
     std::unique_ptr<AnnotationShape> Clone() const override {
         return std::make_unique<PenShape>(*this);
     }
+
+private:
+    mutable RECT m_bounds{};
+    mutable bool m_boundsValid = false;
 };
 
 class LineShape : public SegmentAnnotation {
 public:
     LineShape(POINT start, POINT end, COLORREF color, int width)
         : SegmentAnnotation(start, end), m_color(color), m_width(width) {}
+    COLORREF ColorValue() const { return m_color; }
+    int StrokeWidth() const { return m_width; }
+    void SetStroke(COLORREF color, int width) { m_color = color; m_width = width; }
+
+    int InkMargin() const override { return (m_width + 1) / 2 + 4; }
 
     bool HitTest(POINT point, int tolerance) const override {
         return SegmentAnnotation::HitTest(point, tolerance + (m_width + 1) / 2);
     }
-    void Draw(Gdiplus::Graphics& graphics, HDC, int, int, int, int) override {
-        Gdiplus::Pen pen(Gdiplus::Color(255, GetRValue(m_color), GetGValue(m_color), GetBValue(m_color)),
+    void Draw(Gdiplus::Graphics& graphics, HDC, int, int, int, int, bool shade = false) override {
+        Gdiplus::Pen pen(Ink(m_color, shade),
                         static_cast<Gdiplus::REAL>(m_width));
         pen.SetStartCap(Gdiplus::LineCapRound);
         pen.SetEndCap(Gdiplus::LineCapRound);
@@ -373,45 +429,151 @@ public:
     MosaicShape(POINT start, POINT end, int block = 10)
         : BoundedAnnotation(start, end), blockSize(block) {}
 
-    void Draw(Gdiplus::Graphics& g, HDC hdcBase, int baseOffsetX, int baseOffsetY, int baseW, int baseH) override {
+    int InkMargin() const override { return 2; }
+
+    void Draw(Gdiplus::Graphics& g, HDC hdcBase, int baseOffsetX, int baseOffsetY, int baseW, int baseH, bool shade = false) override {
+        if (shade) {
+            const auto r = Bounds();
+            Gdiplus::SolidBrush brush(Ink(0, true));
+            g.FillRectangle(&brush, int(r.left), int(r.top), int(r.right - r.left), int(r.bottom - r.top));
+            return;
+        }
+        DrawMapped(g, hdcBase, baseOffsetX, baseOffsetY, baseW, baseH, {});
+    }
+
+    // Editors which remove strips can sample the original bitmap without flattening it.
+    using SourceMap = std::function<POINT(POINT)>;
+    void DrawMapped(Gdiplus::Graphics& g, HDC hdcBase, int baseOffsetX, int baseOffsetY,
+                    int baseW, int baseH, const SourceMap& map) {
         int x = (std::min)(startPt.x, endPt.x);
         int y = (std::min)(startPt.y, endPt.y);
         int w = std::abs(endPt.x - startPt.x);
         int h = std::abs(endPt.y - startPt.y);
         if (w <= 0 || h <= 0) return;
 
-        int bs = (blockSize < 4) ? 4 : blockSize;
+        const int bs = (blockSize < 4) ? 4 : blockSize;
+        int firstCol = 0, lastCol = (w + bs - 1) / bs;
+        int firstRow = 0, lastRow = (h + bs - 1) / bs;
+        Gdiplus::RectF clip{};
+        if (g.GetVisibleClipBounds(&clip) == Gdiplus::Ok) {
+            if (clip.Width <= 0.0f || clip.Height <= 0.0f) return;
+            const int clipL = static_cast<int>(std::floor(clip.X)) - 1;
+            const int clipT = static_cast<int>(std::floor(clip.Y)) - 1;
+            const int clipR = static_cast<int>(std::ceil(clip.X + clip.Width)) + 1;
+            const int clipB = static_cast<int>(std::ceil(clip.Y + clip.Height)) + 1;
+            if (clipR <= x || clipL >= x + w || clipB <= y || clipT >= y + h) return;
+            if (clipL > x) firstCol = (std::min)(lastCol, (clipL - x) / bs);
+            if (clipR < x + w) lastCol = (std::max)(firstCol, (clipR - x + bs - 1) / bs);
+            if (clipT > y) firstRow = (std::min)(lastRow, (clipT - y) / bs);
+            if (clipB < y + h) lastRow = (std::max)(firstRow, (clipB - y + bs - 1) / bs);
+            if (firstCol >= lastCol || firstRow >= lastRow) return;
+        }
+
+        const int visCols = lastCol - firstCol;
+        const int visRows = lastRow - firstRow;
+        std::vector<uint32_t> tiles(size_t(visCols) * visRows);
 
         if (!hdcBase || baseW <= 0 || baseH <= 0) {
             // Fallback when base HDC is not available: draw alternating frosted mosaic tiles
-            for (int curY = y; curY < y + h; curY += bs) {
-                int curH = (std::min)(bs, (y + h) - curY);
-                for (int curX = x; curX < x + w; curX += bs) {
-                    int curW = (std::min)(bs, (x + w) - curX);
-                    int tile = ((curX / bs) + (curY / bs)) % 3;
-                    BYTE val = (tile == 0) ? 170 : ((tile == 1) ? 200 : 225);
-                    Gdiplus::SolidBrush brush(Gdiplus::Color(255, val, val, val));
-                    g.FillRectangle(&brush, curX, curY, curW, curH);
+            for (int r = 0; r < visRows; ++r) {
+                const int curY = y + (firstRow + r) * bs;
+                for (int c = 0; c < visCols; ++c) {
+                    const int curX = x + (firstCol + c) * bs;
+                    const int tile = ((curX / bs) + (curY / bs)) % 3;
+                    const uint32_t val = (tile == 0) ? 170u : ((tile == 1) ? 200u : 225u);
+                    tiles[size_t(r) * visCols + c] = 0xFF000000u | (val << 16) | (val << 8) | val;
                 }
             }
-            return;
-        }
+        } else {
+            std::vector<POINT> samples(size_t(visCols) * visRows);
+            int minSx = INT_MAX, maxSx = INT_MIN;
+            for (int r = 0; r < visRows; ++r) {
+                const int curY = y + (firstRow + r) * bs;
+                const int curH = (std::min)(bs, (y + h) - curY);
+                const int sy = std::clamp(baseOffsetY + curY + curH / 2, 0, baseH - 1);
+                for (int c = 0; c < visCols; ++c) {
+                    const int curX = x + (firstCol + c) * bs;
+                    const int curW = (std::min)(bs, (x + w) - curX);
+                    const int sx = std::clamp(baseOffsetX + curX + curW / 2, 0, baseW - 1);
+                    const POINT pt = map ? map({sx, sy}) : POINT{sx, sy};
+                    samples[size_t(r) * visCols + c] = pt;
+                    if (pt.x >= 0) {
+                        minSx = (std::min)(minSx, int(pt.x));
+                        maxSx = (std::max)(maxSx, int(pt.x));
+                    }
+                }
+            }
 
-        // Pixelate block by block using sampled color from hdcBase
-        for (int curY = y; curY < y + h; curY += bs) {
-            int curH = (std::min)(bs, (y + h) - curY);
-            for (int curX = x; curX < x + w; curX += bs) {
-                int curW = (std::min)(bs, (x + w) - curX);
-                int sampleX = baseOffsetX + curX + curW / 2;
-                int sampleY = baseOffsetY + curY + curH / 2;
-                sampleX = std::clamp(sampleX, 0, baseW - 1);
-                sampleY = std::clamp(sampleY, 0, baseH - 1);
+            bool sampled = false;
+            const HBITMAP hbmp = static_cast<HBITMAP>(::GetCurrentObject(hdcBase, OBJ_BITMAP));
+            if (hbmp && maxSx >= minSx) {
+                BITMAP bm{};
+                if (::GetObjectW(hbmp, sizeof(bm), &bm) == sizeof(bm) && bm.bmWidth > 0 && bm.bmHeight != 0) {
+                    const int bmpW = bm.bmWidth;
+                    const int bmpH = std::abs(bm.bmHeight);
+                    const int stripLeft = std::clamp(minSx, 0, bmpW - 1);
+                    const int stripRight = std::clamp(maxSx, stripLeft, bmpW - 1);
+                    const int stripW = stripRight - stripLeft + 1;
+                    HDC rowDc = ::CreateCompatibleDC(hdcBase);
+                    BITMAPINFO bmi{};
+                    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+                    bmi.bmiHeader.biWidth = stripW;
+                    bmi.bmiHeader.biHeight = -1;
+                    bmi.bmiHeader.biPlanes = 1;
+                    bmi.bmiHeader.biBitCount = 32;
+                    bmi.bmiHeader.biCompression = BI_RGB;
+                    void* rowBits = nullptr;
+                    HBITMAP rowBmp = rowDc ? ::CreateDIBSection(rowDc, &bmi, DIB_RGB_COLORS, &rowBits, nullptr, 0) : nullptr;
+                    HGDIOBJ oldBmp = (rowDc && rowBmp && rowBits) ? ::SelectObject(rowDc, rowBmp) : nullptr;
+                    if (oldBmp && oldBmp != HGDI_ERROR) {
+                        const auto* pixels = static_cast<const uint32_t*>(rowBits);
+                        int cachedY = -1;
+                        sampled = true;
+                        for (size_t i = 0; i < samples.size(); ++i) {
+                            const int sx = std::clamp<int>(samples[i].x, stripLeft, stripRight);
+                            const int sy = std::clamp<int>(samples[i].y, 0, bmpH - 1);
+                            if (sy != cachedY) {
+                                if (!::BitBlt(rowDc, 0, 0, stripW, 1, hdcBase, stripLeft, sy, SRCCOPY)) {
+                                    sampled = false;
+                                    break;
+                                }
+                                ::GdiFlush();
+                                cachedY = sy;
+                            }
+                            tiles[i] = 0xFF000000u | (pixels[sx - stripLeft] & 0x00FFFFFFu);
+                        }
+                        ::SelectObject(rowDc, oldBmp);
+                    }
+                    if (rowBmp) ::DeleteObject(rowBmp);
+                    if (rowDc) ::DeleteDC(rowDc);
+                }
+            }
 
-                COLORREF c = ::GetPixel(hdcBase, sampleX, sampleY);
-                Gdiplus::SolidBrush brush(Gdiplus::Color(255, GetRValue(c), GetGValue(c), GetBValue(c)));
-                g.FillRectangle(&brush, curX, curY, curW, curH);
+            if (!sampled) {
+                for (size_t i = 0; i < samples.size(); ++i) {
+                    const COLORREF c = ::GetPixel(hdcBase, samples[i].x, samples[i].y);
+                    tiles[i] = 0xFF000000u | (uint32_t(GetRValue(c)) << 16) |
+                               (uint32_t(GetGValue(c)) << 8) | uint32_t(GetBValue(c));
+                }
             }
         }
+
+        const int gridLeft = x + firstCol * bs;
+        const int gridTop = y + firstRow * bs;
+        const int visRight = (std::min)(x + w, gridLeft + visCols * bs);
+        const int visBottom = (std::min)(y + h, gridTop + visRows * bs);
+        Gdiplus::Bitmap tileBmp(visCols, visRows, visCols * 4, PixelFormat32bppARGB,
+                                reinterpret_cast<BYTE*>(tiles.data()));
+        const auto savedState = g.Save();
+        g.SetClip(Gdiplus::Rect(gridLeft, gridTop, visRight - gridLeft, visBottom - gridTop),
+                  Gdiplus::CombineModeIntersect);
+        g.SetInterpolationMode(Gdiplus::InterpolationModeNearestNeighbor);
+        g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
+        Gdiplus::ImageAttributes attrs;
+        attrs.SetWrapMode(Gdiplus::WrapModeTileFlipXY);
+        g.DrawImage(&tileBmp, Gdiplus::Rect(gridLeft, gridTop, visCols * bs, visRows * bs),
+                    0, 0, visCols, visRows, Gdiplus::UnitPixel, &attrs);
+        g.Restore(savedState);
     }
 
     std::unique_ptr<AnnotationShape> Clone() const override {
@@ -432,17 +594,16 @@ public:
     TextShape(POINT p, std::wstring txt, COLORREF col, int size)
         : pt(p), text(std::move(txt)), color(col), fontSize(size) {}
 
-    void Draw(Gdiplus::Graphics& g, HDC /*hdcBase*/, int /*baseOffsetX*/, int /*baseOffsetY*/, int /*baseW*/, int /*baseH*/) override {
+    int InkMargin() const override { return (std::max)(8, fontSize / 2); }
+
+    void Draw(Gdiplus::Graphics& g, HDC /*hdcBase*/, int /*baseOffsetX*/, int /*baseOffsetY*/, int /*baseW*/, int /*baseH*/, bool shade = false) override {
         if (text.empty()) return;
 
         Gdiplus::Font font(L"Segoe UI", static_cast<Gdiplus::REAL>(fontSize), Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
-        Gdiplus::SolidBrush brush(Gdiplus::Color(255, GetRValue(color), GetGValue(color), GetBValue(color)));
+        Gdiplus::SolidBrush brush(Ink(color, shade));
         const auto state = g.Save();
         g.TranslateTransform(Gdiplus::REAL(pt.x), Gdiplus::REAL(pt.y));
         g.ScaleTransform(Gdiplus::REAL(m_scaleX), Gdiplus::REAL(m_scaleY));
-        Gdiplus::SolidBrush shadowBrush(Gdiplus::Color(160, 0, 0, 0));
-        Gdiplus::PointF shadowPt(1, 1);
-        g.DrawString(text.c_str(), -1, &font, shadowPt, &shadowBrush);
         Gdiplus::PointF origin(0, 0);
         g.DrawString(text.c_str(), -1, &font, origin, &brush);
         g.Restore(state);
@@ -464,6 +625,34 @@ public:
         m_scaleY = bounds.bottom - bounds.top == old.bottom - old.top
             ? original.m_scaleY : double(bounds.bottom - bounds.top) / extent.cy;
     }
+    void DrawCaret(Gdiplus::Graphics& g, unsigned first, unsigned last) const {
+        using namespace Gdiplus;
+        const auto state = g.Save();
+        g.TranslateTransform(REAL(pt.x), REAL(pt.y));
+        g.ScaleTransform(REAL(m_scaleX), REAL(m_scaleY));
+        Font font(L"Segoe UI", REAL(fontSize), FontStyleBold, UnitPixel);
+        StringFormat format;
+        format.SetFormatFlags(StringFormatFlagsMeasureTrailingSpaces | StringFormatFlagsNoWrap);
+        const auto advance = [&](unsigned count) {
+            RectF area{};
+            if (count) g.MeasureString(text.c_str(), int((std::min)(size_t(count), text.size())), &font,
+                                       PointF(0, 0), &format, &area);
+            return area.Width;
+        };
+        const REAL x = advance(first), height = font.GetHeight(&g);
+        if (first != last) {
+            SolidBrush highlight(Color(95, 54, 146, 245));
+            g.FillRectangle(&highlight, x, 0.f, advance(last) - x, height);
+        } else {
+            Pen caret(Ink(color, false), 0.f);
+            g.DrawLine(&caret, x, 0.f, x, height);
+        }
+        g.Restore(state);
+    }
+
+    double ScaleX() const { return m_scaleX; }
+    double ScaleY() const { return m_scaleY; }
+    void SetScale(double x, double y) { m_scaleX = x; m_scaleY = y; }
     void SetText(std::wstring value) { text = std::move(value); m_extent = {}; }
 
     std::unique_ptr<AnnotationShape> Clone() const override {
@@ -471,20 +660,40 @@ public:
     }
 
 private:
+    static HDC MeasureDc() noexcept {
+        struct MeasureSurface {
+            HDC dc{};
+            HBITMAP bmp{};
+            HGDIOBJ old{};
+            MeasureSurface() noexcept {
+                if (HDC screen = ::GetDC(nullptr)) {
+                    dc = ::CreateCompatibleDC(screen);
+                    bmp = dc ? ::CreateCompatibleBitmap(screen, 1, 1) : nullptr;
+                    if (dc && bmp) old = ::SelectObject(dc, bmp);
+                    ::ReleaseDC(nullptr, screen);
+                }
+            }
+            ~MeasureSurface() {
+                if (dc && old) ::SelectObject(dc, old);
+                if (bmp) ::DeleteObject(bmp);
+                if (dc) ::DeleteDC(dc);
+            }
+        };
+        thread_local MeasureSurface surface;
+        return surface.dc;
+    }
+
     SIZE NaturalExtent() const {
         if (!m_extent.cx || !m_extent.cy) {
             SIZE extent{fontSize, fontSize + 4};
-            if (HDC dc = ::GetDC(nullptr)) {
-                {
-                    Gdiplus::Graphics graphics(dc);
-                    graphics.SetTextRenderingHint(Gdiplus::TextRenderingHintAntiAliasGridFit);
-                    Gdiplus::Font font(L"Segoe UI", static_cast<Gdiplus::REAL>(fontSize), Gdiplus::FontStyleBold,
-                                       Gdiplus::UnitPixel);
-                    Gdiplus::RectF ink;
-                    if (graphics.MeasureString(text.c_str(), -1, &font, Gdiplus::PointF(0, 0), &ink) == Gdiplus::Ok)
-                        extent = {static_cast<LONG>(std::ceil(ink.Width)) + 1, static_cast<LONG>(std::ceil(ink.Height)) + 1};
-                }
-                ::ReleaseDC(nullptr, dc);
+            if (HDC dc = MeasureDc()) {
+                Gdiplus::Graphics graphics(dc);
+                graphics.SetTextRenderingHint(Gdiplus::TextRenderingHintAntiAliasGridFit);
+                Gdiplus::Font font(L"Segoe UI", static_cast<Gdiplus::REAL>(fontSize), Gdiplus::FontStyleBold,
+                                   Gdiplus::UnitPixel);
+                Gdiplus::RectF ink;
+                if (graphics.MeasureString(text.c_str(), -1, &font, Gdiplus::PointF(0, 0), &ink) == Gdiplus::Ok)
+                    extent = {static_cast<LONG>(std::ceil(ink.Width)) + 1, static_cast<LONG>(std::ceil(ink.Height)) + 1};
             }
             m_extent = extent;
         }

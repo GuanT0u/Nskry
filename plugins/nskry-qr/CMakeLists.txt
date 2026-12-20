@@ -1,0 +1,37 @@
+enable_language(C)
+set(stage "${CMAKE_CURRENT_BINARY_DIR}/package")
+set(bundle "${CMAKE_SOURCE_DIR}/installer/bundled/nskry-qr.nskryplugin")
+set(quirc third_party/quirc)
+add_library(nskry_quirc STATIC ${quirc}/quirc.c ${quirc}/identify.c ${quirc}/decode.c ${quirc}/version_db.c)
+target_compile_features(nskry_quirc PRIVATE c_std_11)
+target_include_directories(nskry_quirc PUBLIC ${quirc})
+add_library(nskry_qr_scan STATIC src/qr_scan.cpp)
+target_compile_definitions(nskry_qr_scan PUBLIC UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+target_include_directories(nskry_qr_scan PUBLIC src)
+target_link_libraries(nskry_qr_scan PRIVATE nskry_quirc gdi32 winhttp)
+add_library(nskry_qr SHARED src/nskry_qr.cpp)
+target_compile_definitions(nskry_qr PRIVATE NSKRY_PLUGIN_EXPORTS)
+target_include_directories(nskry_qr PRIVATE "${CMAKE_SOURCE_DIR}/sdk")
+target_link_libraries(nskry_qr PRIVATE nskry_qr_scan shell32)
+if(MSVC)
+    target_compile_options(nskry_qr PRIVATE /utf-8)
+endif()
+set_target_properties(nskry_qr PROPERTIES OUTPUT_NAME "nskry-qr" RUNTIME_OUTPUT_DIRECTORY "${stage}/$<0:>")
+add_custom_command(OUTPUT "${bundle}"
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_SOURCE_DIR}/installer/bundled"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/manifest.json" "${CMAKE_SOURCE_DIR}/LICENSE" "${CMAKE_SOURCE_DIR}/COPYING" "${CMAKE_SOURCE_DIR}/PLUGIN_EXCEPTION" "${stage}"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/${quirc}/LICENSE" "${stage}/quirc-LICENSE.txt"
+    COMMAND ${CMAKE_COMMAND} -E tar cf "${bundle}" --format=zip manifest.json nskry-qr.dll LICENSE COPYING PLUGIN_EXCEPTION quirc-LICENSE.txt
+    DEPENDS nskry_qr "$<TARGET_FILE:nskry_qr>" manifest.json ${quirc}/LICENSE "${CMAKE_SOURCE_DIR}/LICENSE" "${CMAKE_SOURCE_DIR}/COPYING" "${CMAKE_SOURCE_DIR}/PLUGIN_EXCEPTION"
+    WORKING_DIRECTORY "${stage}" VERBATIM)
+add_custom_target(nskry_qr_package ALL DEPENDS "${bundle}")
+if(BUILD_TESTING)
+    add_executable(NskryQrTests tests/qr_tests.cpp)
+    if(MSVC)
+        target_compile_options(NskryQrTests PRIVATE /utf-8)
+    endif()
+    target_link_libraries(NskryQrTests PRIVATE nskry_qr_scan nskry_plugin_metadata)
+    target_include_directories(NskryQrTests PRIVATE "${CMAKE_SOURCE_DIR}" "${CMAKE_SOURCE_DIR}/sdk" "${CMAKE_SOURCE_DIR}/src")
+    add_dependencies(NskryQrTests nskry_qr_package)
+    add_test(NAME NskryQrTests COMMAND NskryQrTests "${stage}")
+endif()

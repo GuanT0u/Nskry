@@ -1,13 +1,74 @@
 #include "gif_encoder.h"
 #include "gif_palette.h"
-#include "record_policy.h"
+
 #include <array>
 #include <cstring>
 #include <shlwapi.h>
+#include <wrl/implements.h>
+
+namespace {
+// Borrowed for the synchronous WIC scaler and converter only. Neither the
+// palette nor the encoder retains the source after Quantize returns.
+class FrameSource final
+    : public Microsoft::WRL::RuntimeClass<Microsoft::WRL::RuntimeClassFlags<Microsoft::WRL::ClassicCom>,
+                                          IWICBitmapSource> {
+    const BYTE *data;
+    UINT width, height;
+
+  public:
+    FrameSource(const BYTE *pixels, UINT w, UINT h) : data(pixels), width(w), height(h) {}
+    HRESULT STDMETHODCALLTYPE GetSize(UINT *w, UINT *h) override {
+        if (!w || !h)
+            return E_POINTER;
+        *w = width;
+        *h = height;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE GetPixelFormat(WICPixelFormatGUID *format) override {
+        if (!format)
+            return E_POINTER;
+        *format = GUID_WICPixelFormat32bppBGRA;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE GetResolution(double *x, double *y) override {
+        if (!x || !y)
+            return E_POINTER;
+        *x = *y = 96;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE CopyPalette(IWICPalette *) override { return WINCODEC_ERR_PALETTEUNAVAILABLE; }
+    HRESULT STDMETHODCALLTYPE CopyPixels(const WICRect *rect, UINT stride, UINT size, BYTE *out) override {
+        const WICRect area = rect ? *rect : WICRect{0, 0, int(width), int(height)};
+        if (!out || area.X < 0 || area.Y < 0 || area.Width <= 0 || area.Height <= 0 ||
+            area.X > int(width) - area.Width || area.Y > int(height) - area.Height)
+            return E_INVALIDARG;
+        const UINT bytes = UINT(area.Width) * 4;
+        if (stride < bytes || uint64_t(stride) * (area.Height - 1) + bytes > size)
+            return WINCODEC_ERR_INSUFFICIENTBUFFER;
+        const BYTE *src = data + (size_t(area.Y) * width + area.X) * 4;
+        if (stride == bytes && bytes == width * 4)
+            memcpy(out, src, size_t(bytes) * area.Height);
+        else
+            for (int y = 0; y < area.Height; ++y)
+                memcpy(out + size_t(y) * stride, src + size_t(y) * width * 4, bytes);
+        return S_OK;
+    }
+};
+} // namespace
 namespace nskry::record {
 void GifEncoder::Open(const std::wstring &path, UINT width, UINT height, volatile LONG *created) {
-    if (m_encoder || width < 2 || height < 2 || width > 960 || height > 960 || uint64_t(width) * height > 960 * 540)
+    if (m_encoder || width < 2 || height < 2 || width > 960 || height > 960 ||
+        uint64_t(width) * height > 960 * 540)
         winrt::throw_hresult(E_INVALIDARG);
+    Initialize(path, width, height, created);
+}
+void GifEncoder::OpenComparison(const std::wstring &path, UINT width, UINT height, volatile LONG *created) {
+    if (m_encoder || !width || !height || width > 32767 || height > 32767 || uint64_t(width) * height > 16777216)
+        winrt::throw_hresult(E_INVALIDARG);
+    m_limit = 2;
+    Initialize(path, width, height, created);
+}
+void GifEncoder::Initialize(const std::wstring &path, UINT width, UINT height, volatile LONG *created) {
     m_factory = winrt::create_instance<IWICImagingFactory>(CLSID_WICImagingFactory);
     winrt::check_hresult(SHCreateStreamOnFileEx(path.c_str(), STGM_WRITE | STGM_SHARE_EXCLUSIVE | STGM_FAILIFTHERE,
                                                 FILE_ATTRIBUTE_NORMAL, TRUE, nullptr, m_stream.put()));
@@ -31,8 +92,8 @@ void GifEncoder::Open(const std::wstring &path, UINT width, UINT height, volatil
     m_indices.resize(uint64_t(width) * height);
 }
 void GifEncoder::Write(const uint8_t *bgra, int64_t time, int64_t duration) {
-    if (!m_encoder || m_finalized || !bgra || !ValidSampleTime(time, duration, m_end) ||
-        time + duration > 120LL * 10000000 || m_frames >= 1200)
+    if (!m_encoder || m_finalized || !bgra || time < m_end || duration <= 0 ||
+        time > 120LL * 10000000 - duration || m_frames >= m_limit)
         winrt::throw_hresult(E_INVALIDARG);
     STATSTG stat{};
     winrt::check_hresult(m_stream->Stat(&stat, STATFLAG_NONAME));
@@ -51,7 +112,7 @@ void GifEncoder::Write(const uint8_t *bgra, int64_t time, int64_t duration) {
     // cause incorrect pixels. Cache and indices must belong to the same frame.
     if (!similar || !m_havePrevious || memcmp(m_previous.data(), bgra, m_previous.size())) {
         Quantize(bgra);
-        m_havePrevious = similar;
+        m_havePrevious = similar && m_frames + 1 < m_limit;
         if (m_havePrevious) {
             m_previous.resize(m_indices.size() * 4);
             memcpy(m_previous.data(), bgra, m_previous.size());
@@ -88,25 +149,31 @@ void GifEncoder::Quantize(const uint8_t *bgra) {
     if (ExactGifPalette(bgra, m_indices.size(), m_indices.data(), exact, count)) {
         winrt::check_hresult(m_palette->InitializeCustom(exact.data(), count));
     } else {
-        winrt::com_ptr<IWICBitmap> bitmap;
-        winrt::check_hresult(m_factory->CreateBitmapFromMemory(m_width, m_height, GUID_WICPixelFormat32bppBGRA,
-                                                               m_width * 4, m_width * m_height * 4,
-                                                               const_cast<BYTE *>(bgra), bitmap.put()));
+        auto bitmap = Microsoft::WRL::Make<FrameSource>(bgra, m_width, m_height);
+        if (!bitmap)
+            winrt::throw_hresult(E_OUTOFMEMORY);
         // Bound palette analysis to 256x256; mapping still uses original pixels.
         // Local palettes preserve dark neutral tones and scene-specific colors,
         // unlike the old RGB332 truncation (only four blue values).
         winrt::com_ptr<IWICBitmapScaler> sample;
         winrt::check_hresult(m_factory->CreateBitmapScaler(sample.put()));
         const double scale = (std::min)(1.0, 256.0 / (std::max)(m_width, m_height));
-        winrt::check_hresult(sample->Initialize(bitmap.get(), (std::max)(1u, UINT(m_width * scale)),
+        winrt::check_hresult(sample->Initialize(bitmap.Get(), (std::max)(1u, UINT(m_width * scale)),
                                                 (std::max)(1u, UINT(m_height * scale)),
                                                 WICBitmapInterpolationModeFant));
         winrt::check_hresult(m_palette->InitializeFromBitmap(sample.get(), 256, FALSE));
         winrt::com_ptr<IWICFormatConverter> indexed;
         winrt::check_hresult(m_factory->CreateFormatConverter(indexed.put()));
-        winrt::check_hresult(indexed->Initialize(bitmap.get(), GUID_WICPixelFormat8bppIndexed, WICBitmapDitherTypeNone,
-                                                 m_palette.get(), 0, WICBitmapPaletteTypeCustom));
-        winrt::check_hresult(indexed->CopyPixels(nullptr, m_width, UINT(m_indices.size()), m_indices.data()));
+        winrt::check_hresult(indexed->Initialize(bitmap.Get(), GUID_WICPixelFormat8bppIndexed,
+                                                 WICBitmapDitherTypeNone, m_palette.get(), 0,
+                                                 WICBitmapPaletteTypeCustom));
+        // Bound temporary BGRA conversion to roughly 256 KiB per strip.
+        const UINT rows = (std::max)(1u, 65536u / m_width);
+        for (UINT y = 0; y < m_height; y += rows) {
+            WICRect strip{0, int(y), int(m_width), int((std::min)(rows, m_height - y))};
+            winrt::check_hresult(indexed->CopyPixels(&strip, m_width, m_width * strip.Height,
+                                                     m_indices.data() + size_t(y) * m_width));
+        }
         // WIC's indexed converter can collapse exact neutral grays to another
         // palette entry. Map neutral grays explicitly using the actual local palette.
         std::array<WICColor, 256> colors{};

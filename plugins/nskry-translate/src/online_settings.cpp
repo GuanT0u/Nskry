@@ -55,6 +55,8 @@ LRESULT CALLBACK Procedure(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
         }
         if (message == WM_ERASEBKGND)
             return plugin_ui::Background(hwnd, wp, plugin_ui::preferences.theme);
+        if (message == WM_CTLCOLORLISTBOX)
+            return nskry::plugin_ui::ControlColors(wp, nskry::plugin_ui::preferences.theme, true);
         if (message == WM_CTLCOLORSTATIC || message == WM_CTLCOLOREDIT)
             return plugin_ui::ControlColors(wp, plugin_ui::preferences.theme, message == WM_CTLCOLOREDIT);
         if (message == WM_COMMAND && state) {
@@ -177,7 +179,7 @@ void ShowOnlineSettings(HINSTANCE module, HWND owner, Provider provider) {
     EnableWindow(model, provider == Provider::OpenAI);
     EnableWindow(legacy, provider == Provider::OpenAI);
     Layout(settings, state);
-    desktop_style::StyleButtons(settings, plugin_ui::preferences.theme, 1, 3);
+    native_controls::StyleWindow(settings, plugin_ui::preferences.theme, 1, 3);
     plugin_ui::AttachTabNavigation(settings);
     ShowWindow(settings, SW_SHOW);
 }

@@ -39,6 +39,9 @@ void D3DDevice::InitD3D11() {
         m_device.put(),
         &actual,
         m_context.put()));
+    // WGC callbacks and the PiP UI share this immediate context.
+    m_threading = m_context.as<ID3D11Multithread>();
+    m_threading->SetMultithreadProtected(TRUE);
 }
 
 // ---------------------------------------------------------------------------

@@ -2,7 +2,10 @@
 #include <windowsx.h>
 #include "ui/ui_preferences.h"
 #include "ui/rounded_panel.h"
+#include "ui/shortcut_layout.h"
+#include "ui/settings/native_controls.h"
 #include "ui/settings/settings_window.h"
+#include "ui/desktop_dialog_style.h"
 #include "ui/resources/resource.h"
 #include <commctrl.h>
 #include <commdlg.h>
@@ -11,6 +14,7 @@
 
 namespace nskry {
 namespace {
+constexpr int IDC_KEY = 107, IDC_SEARCH = 108, IDC_DETECT = 109, IDC_RETURN_SOURCE = 110;
 constexpr int IDC_TAB = 100, IDC_RUN = 101, IDC_NOTIFY = 102, IDC_THEME = 103;
 constexpr int IDC_PLUGIN_LIST = 120, IDC_PLUGIN_TOGGLE = 121;
 constexpr int IDC_PLUGIN_UNINSTALL = 122, IDC_PLUGIN_INSTALL = 123, IDC_PLUGIN_CHECK_UPDATES = 124, IDC_APPLY = 130;
@@ -30,12 +34,15 @@ HBRUSH Brush(HDC dc, COLORREF color) {
     ::SetDCBrushColor(dc, color);
     return static_cast<HBRUSH>(::GetStockObject(DC_BRUSH));
 }
-void ShowControl(HWND hwnd, bool show) { if (hwnd) ::ShowWindow(hwnd, show ? SW_SHOW : SW_HIDE); }
+void ShowControl(HWND hwnd, bool show) {
+    if (hwnd && bool(::GetWindowLongPtrW(hwnd, GWL_STYLE) & WS_VISIBLE) != show)
+        ::ShowWindow(hwnd, show ? SW_SHOWNA : SW_HIDE);
+}
 }
 
 SettingsWindow::SettingsWindow(SettingsWindowServices services, std::function<void()> onClosed)
     : m_services(std::move(services)), m_onClosed(std::move(onClosed)) {}
-SettingsWindow::~SettingsWindow() { m_updateLifetime.reset();CancelPluginUpdate();m_inputPage.reset();m_jumpPage.reset();m_interactionPage.reset();if (m_hwnd) ::DestroyWindow(m_hwnd); if (m_font) ::DeleteObject(m_font); if (m_headingFont) ::DeleteObject(m_headingFont); }
+SettingsWindow::~SettingsWindow() { m_updateLifetime.reset();CancelPluginUpdate();m_inputPage.reset();m_quickKeys.clear();m_interactionPage.reset();if (m_hwnd) ::DestroyWindow(m_hwnd); if (m_font) ::DeleteObject(m_font); if (m_headingFont) ::DeleteObject(m_headingFont); }
 
 void SettingsWindow::Show(HWND owner, std::optional<std::wstring_view> pluginSelection) {
     std::call_once(s_classOnce, [] {
@@ -148,6 +155,10 @@ LRESULT CALLBACK SettingsWindow::PageProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
         }
         if (!lp) break;
         [[fallthrough]];
+    case WM_DRAWITEM:
+        if (lp && CaptureFields::Draw(*reinterpret_cast<DRAWITEMSTRUCT*>(lp), self->m_captureDraft.snapBackdropColor))
+            return TRUE;
+        break;
     case WM_COMMAND:
     case WM_NOTIFY:
     case WM_NSKRY_SETTINGS_DIRTY:
@@ -180,6 +191,30 @@ LRESULT SettingsWindow::HandleMessage(UINT msg, WPARAM wp, LPARAM lp) {
         if (LOWORD(wp) == IDC_RUN || LOWORD(wp) == IDC_NOTIFY || LOWORD(wp) == IDC_THEME ||
             LOWORD(wp) == 104 || LOWORD(wp) == 105)
             RefreshDirtyState();
+        if (LOWORD(wp) == IDC_SEARCH && (HIWORD(wp) == EN_SETFOCUS || HIWORD(wp) == EN_KILLFOCUS)) {
+            ::InvalidateRect(m_pageContent, nullptr, TRUE);
+            return 0;
+        }
+        if (LOWORD(wp) == IDC_SEARCH && HIWORD(wp) == EN_CHANGE && m_inputPage) {
+            wchar_t query[129]{};
+            ::GetWindowTextW(m_search, query, 129);
+            m_inputPage->Filter(query);
+            return 0;
+        }
+        if (LOWORD(wp) == IDC_KEY && HIWORD(wp) == BN_CLICKED && m_inputPage) {
+            m_inputPage->StartInline(HWND(lp));
+            return 0;
+        }
+        if (LOWORD(wp) == IDC_DETECT || LOWORD(wp) == IDC_RETURN_SOURCE) {
+            m_captureDraft.detectElements = SendMessageW(m_detect, BM_GETCHECK, 0, 0) == BST_CHECKED;
+            m_captureDraft.pipReturnOnDoubleClick = SendMessageW(m_returnSource, BM_GETCHECK, 0, 0) == BST_CHECKED;
+            RefreshDirtyState();
+            return 0;
+        }
+        if (CaptureFields::Owns(LOWORD(wp))) {
+            if (m_captureFields.Command(LOWORD(wp), HIWORD(wp), m_captureDraft)) RefreshDirtyState();
+            return 0;
+        }
         if (LOWORD(wp) == IDC_PLUGIN_SETTINGS) {
             if (m_updateBusy) return 0;
             const auto i = static_cast<int>(SendMessageW(m_pluginList, LB_GETCURSEL, 0, 0));
@@ -202,7 +237,8 @@ LRESULT SettingsWindow::HandleMessage(UINT msg, WPARAM wp, LPARAM lp) {
     case WM_SETTINGCHANGE:
     case WM_SYSCOLORCHANGE:
         m_palette = GetDesktopPalette();
-        ::InvalidateRect(m_hwnd, nullptr, TRUE);
+        ApplyUiFont();
+        ::RedrawWindow(m_hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN);
         return 0;
     case WM_ERASEBKGND:
         PaintBackground(m_hwnd, reinterpret_cast<HDC>(wp));
@@ -213,11 +249,12 @@ LRESULT SettingsWindow::HandleMessage(UINT msg, WPARAM wp, LPARAM lp) {
         const auto dc = reinterpret_cast<HDC>(wp);
         const auto control = reinterpret_cast<HWND>(lp);
         const bool onPanel = control == m_footer || control == m_dirty || control == m_pluginDetails ||
-            (m_page == 0 && (control == m_runAtStartup || control == m_notifications || control == m_hideMonitor ||
+            (m_page == 0 && (control == m_runAtStartup || control == m_notifications || control == m_hideMonitor || CaptureFields::Owns(GetDlgCtrlID(control)) ||
+             std::find(m_generalHeadings.begin(), m_generalHeadings.end(), control) != m_generalHeadings.end() ||
              std::find(m_generalDecor.begin(), m_generalDecor.end(), control) != m_generalDecor.end()));
         const COLORREF color = msg != WM_CTLCOLORSTATIC || onPanel ? m_palette.panel : m_palette.window;
         ::SetBkColor(dc, color);
-        ::SetTextColor(dc, m_palette.text);
+        ::SetTextColor(dc, m_captureFields.Muted(GetDlgCtrlID(control)) ? m_palette.secondary : m_palette.text);
         ::SetDCBrushColor(dc, color);
         return reinterpret_cast<LRESULT>(::GetStockObject(DC_BRUSH));
     }
@@ -238,7 +275,7 @@ LRESULT SettingsWindow::HandleMessage(UINT msg, WPARAM wp, LPARAM lp) {
     }
     case WM_HSCROLL:
         for (int i = 0; i < 6; ++i)
-            if (reinterpret_cast<HWND>(lp) == m_visualSliders[i]) OnVisualControl(149 + i);
+            if (lp && reinterpret_cast<HWND>(lp) == m_visualSliders[i]) OnVisualControl(149 + i);
         return 0;
     case WM_DROPFILES: {
         const HDROP drop = reinterpret_cast<HDROP>(wp);
@@ -265,14 +302,25 @@ void SettingsWindow::PaintBackground(HWND surface, HDC dc) const {
     RECT client{};
     ::GetClientRect(surface, &client);
     ::FillRect(dc, &client, Brush(dc, m_palette.window));
-    if (surface != m_pageContent || m_page != 0) return;
+    if (surface != m_pageContent || (m_page != 0 && m_page != 1)) return;
     const UINT dpi = ::GetDpiForWindow(m_hwnd);
     const auto scale = [dpi](int n) { return ::MulDiv(n, dpi ? dpi : 96, 96); };
     Gdiplus::Graphics graphics(dc);
     graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
-    for (const auto &card : m_generalCards)
-        PaintRoundedPanel(graphics, {scale(card.left), scale(card.top), scale(card.right), scale(card.bottom)},
-                          scale(12), m_palette.panel, m_palette.border);
+    if (m_page == 1) {
+        RECT box{};
+        ::GetWindowRect(m_search, &box);
+        ::MapWindowPoints(HWND_DESKTOP, surface, reinterpret_cast<POINT*>(&box), 2);
+        ::InflateRect(&box, scale(10), scale(6));
+        PaintRoundedPanel(graphics, box, scale(desktop_style::ControlRadius), m_palette.panel,
+                          ::GetFocus() == m_search ? m_palette.accent : m_palette.border);
+        return;
+    }
+    for (const auto &card : m_generalCards) {
+        const RECT bounds{scale(card.left), scale(card.top), scale(card.right), scale(card.bottom)};
+        if (::RectVisible(dc, &bounds))
+            PaintRoundedPanel(graphics, bounds, scale(12), m_palette.panel, m_palette.border);
+    }
 }
 
 LRESULT CALLBACK SettingsWindow::NavigationProc(HWND window, UINT message, WPARAM wp, LPARAM lp,
@@ -372,7 +420,7 @@ void SettingsWindow::CreateControls() {
     for (const auto* tab : tabs) { TCITEMW item{}; item.mask = TCIF_TEXT; item.pszText = const_cast<wchar_t*>(tab); TabCtrl_InsertItem(m_tab, TabCtrl_GetItemCount(m_tab), &item); }
     ::SetWindowSubclass(m_tab, NavigationProc, 1, reinterpret_cast<DWORD_PTR>(this));
     const auto page = [&](HWND parent, int id, DWORD flags) {
-        return ::CreateWindowExW(WS_EX_CONTROLPARENT, L"NskrySettingsPage", L"",
+        return ::CreateWindowExW(WS_EX_CONTROLPARENT | (id == IDC_VIEWPORT ? WS_EX_COMPOSITED : 0), L"NskrySettingsPage", L"",
             WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN | flags, 0, 0, 0, 0, parent,
             reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), ::GetModuleHandleW(nullptr), this);
     };
@@ -385,15 +433,19 @@ void SettingsWindow::CreateControls() {
                                  x, y, width, 24, m_pageContent, nullptr, nullptr, nullptr);
     };
     m_generalHeadings = {
-        labelAt(UiText(L"Startup and notifications", L"启动与通知"), 48, 68, 292),
-        labelAt(UiText(L"Appearance", L"外观"), 390, 68, 252),
-        labelAt(UiText(L"Frequently used shortcuts", L"常用快捷键"), 32, 235, 630)
+        labelAt(UiText(L"Capture", L"截图与框选"), 0, 0, 0),
+        labelAt(UiText(L"Picture in picture", L"画中画"), 0, 0, 0),
+        labelAt(UiText(L"Startup and notifications", L"启动与通知"), 0, 0, 0),
+        labelAt(UiText(L"Appearance", L"外观与语言"), 0, 0, 0)
     };
-    m_generalDecor.insert(m_generalDecor.end(), m_generalHeadings.begin(), m_generalHeadings.begin() + 2);
+    m_detect = control(BS_AUTOCHECKBOX, UiText(L"Detect interface elements", L"检测界面元素"), IDC_DETECT, 0,0,0,0);
+    m_returnSource = control(BS_AUTOCHECKBOX | BS_MULTILINE, UiText(L"Double-click to return to source", L"双击回到来源窗口"), IDC_RETURN_SOURCE, 0,0,0,0);
+    m_generalDecor = {m_detect, m_returnSource};
     m_runAtStartup = control(BS_AUTOCHECKBOX, UiText(L"Start Nscry when I sign in", L"登录 Windows 时启动 Nscry"), IDC_RUN, 48, 103, 292, 28);
     m_notifications = control(BS_AUTOCHECKBOX, UiText(L"Show notifications", L"显示通知"), IDC_NOTIFY, 48, 139, 292, 28);
-    m_hideMonitor = control(BS_AUTOCHECKBOX | BS_MULTILINE, UiText(L"Hide picture in picture when its source has focus", L"来源窗口聚焦时自动隐藏画中画"),
+    m_hideMonitor = control(BS_AUTOCHECKBOX | BS_MULTILINE, UiText(L"Hide when source has focus", L"来源窗口聚焦时自动隐藏"),
                            104, 48, 175, 292, 32);
+    m_captureFields.Create(m_pageContent);
     m_generalDecor.push_back(labelAt(UiText(L"Theme", L"主题"), 390, 105, 92));
     m_generalDecor.push_back(labelAt(UiText(L"Language", L"语言"), 390, 151, 92));
     m_theme = ::CreateWindowExW(0, WC_COMBOBOXW, nullptr, WS_CHILD | WS_TABSTOP | CBS_DROPDOWNLIST, 484, 104, 160, 150,
@@ -406,16 +458,54 @@ void SettingsWindow::CreateControls() {
         ::SendMessageW(m_language, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(label));
     auto definitions = m_services.getShortcuts ? m_services.getShortcuts() : CoreShortcuts();
     if (DesktopUiChinese()) {
-        for (auto& definition : definitions)
+        for (auto& definition : definitions) {
             if (const auto* label = ShortcutLabelZh(definition.id); *label) definition.label = label;
+            if (const auto* name = shortcut_layout::PluginNameZh(definition.id); *name) definition.pluginName = name;
+        }
     }
-    m_hotkeyDecor.push_back(::CreateWindowExW(0,L"STATIC",
-        UiText(L"Release all keys to finish recording. You can also type a shortcut such as Ctrl+Alt+A. Hold shortcuts accept Alt or Space. Wheel shortcuts can use Shift+Wheel.",
-               L"松开所有按键以完成录制，也可输入 Ctrl+Alt+A 等组合。按住类快捷键可用 Alt 或空格，滚轮类可用 Shift+Wheel。"),
-        WS_CHILD,32,58,630,44,m_pageContent,nullptr,nullptr,nullptr));
-    m_inputPage=std::make_unique<InputPage>(m_pageContent,definitions,false,m_services.setRecording,nullptr);
-    m_jumpPage=std::make_unique<InputPage>(m_pageContent,definitions,true,nullptr,[this](const std::wstring& id){SelectPage(1);m_inputPage->Jump(id);});
-    m_interactionPage=std::make_unique<InteractionPage>(m_pageContent);
+    m_inputPage = std::make_unique<InputPage>(m_pageContent, definitions, m_services.setRecording);
+    auto quickKey = [&](const auto& def, size_t card, const wchar_t* name) {
+        auto label = labelAt(name, 0, 0, 0);
+        auto button = control(BS_PUSHBUTTON, L"", IDC_KEY, 0,0,0,0);
+        m_inputPage->BindKey(button, def.id);
+        m_quickKeys.push_back({label, button, card});
+        m_generalDecor.push_back(label);
+        m_generalDecor.push_back(button);
+    };
+    std::wstring plugin;
+    for (const auto& def : definitions) {
+        if (def.id == L"core.capture") quickKey(def, 0, UiText(L"Capture", L"发起截图"));
+        else if (def.id == L"core.monitor") quickKey(def, 1, UiText(L"Start PiP", L"框选画中画"));
+        else if (def.id == L"core.exit") quickKey(def, 2, UiText(L"Quit", L"退出程序"));
+        else if (def.id == L"core.precision") quickKey(def, 0, UiText(L"Precision", L"精细调整"));
+        else if (def.generalJump && !def.pluginId.empty()) {
+            if (plugin != def.pluginId) {
+                plugin = def.pluginId;
+                m_generalHeadings.push_back(labelAt(def.pluginName.c_str(), 0, 0, 0));
+            }
+            quickKey(def, m_generalHeadings.size() - 1, def.label.c_str());
+        }
+    }
+    // Native Tab traversal follows sibling order, independently of visual positions.
+    HWND previous = HWND_TOP;
+    const auto next = [&](HWND item) {
+        SetWindowPos(item, previous, 0,0,0,0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        previous = item;
+    };
+    for (size_t card = 0; card < m_generalHeadings.size(); ++card) {
+        if (card == 0) next(m_detect);
+        if (card == 1) { next(m_hideMonitor); next(m_returnSource); }
+        if (card == 2) { m_captureFields.TabOrder(next); next(m_runAtStartup); next(m_notifications); }
+        if (card == 3) { next(m_theme); next(m_language); }
+        for (auto key : m_quickKeys) if (key.card == card) next(key.button);
+    }
+    m_search = CreateWindowExW(0, L"EDIT", L"", WS_CHILD | WS_TABSTOP | ES_AUTOHSCROLL,
+        0,0,0,0,m_pageContent, HMENU(INT_PTR(IDC_SEARCH)), nullptr, nullptr);
+    next(m_search);
+    SendMessageW(m_search, EM_SETLIMITTEXT, 128, 0);
+    SendMessageW(m_search, EM_SETCUEBANNER, TRUE, LPARAM(UiText(L"Find action, plugin or shortcut", L"搜索动作、插件或快捷键")));
+    m_hotkeyDecor = {m_search, labelAt(UiText(L"Search", L"搜索"), 0,0,0), labelAt(UiText(L"Click a binding to record. Release to finish.", L"点击键位录制，松开完成。"), 0,0,0)};
+
     m_pluginHeadings = {labelAt(UiText(L"Installed plugins", L"已安装插件"), 32, 61, 240),
                         labelAt(UiText(L"Plugin details", L"插件详情"), 282, 61, 350)};
     m_pluginList = ::CreateWindowExW(0, L"LISTBOX", nullptr, WS_CHILD | WS_TABSTOP | LBS_NOTIFY | WS_VSCROLL | WS_HSCROLL | LBS_NOINTEGRALHEIGHT, 32, 58, 630, 240, m_pageContent, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_PLUGIN_LIST)), nullptr, nullptr);
@@ -439,6 +529,11 @@ void SettingsWindow::CreateControls() {
         0, 0, 0, 0, m_hwnd, nullptr, nullptr, nullptr);
     m_apply = ::CreateWindowExW(0, L"BUTTON", UiText(L"Apply", L"应用"), WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON,
         0, 0, 0, 0, m_hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_APPLY)), nullptr, nullptr);
+    ApplyUiFont();
+    SelectPage(0);
+}
+
+void SettingsWindow::CreateEffects() {
     m_effectPlacements.clear();
     auto visual = [&](EffectRole role, const wchar_t* type, const wchar_t* text, DWORD style, int id, int y) {
         HWND item = ::CreateWindowExW(0, type, text, WS_CHILD | style | (id ? WS_TABSTOP : 0), 0, 0, 0, 0, m_pageContent,
@@ -473,9 +568,7 @@ void SettingsWindow::CreateControls() {
            L"Effects apply to the window appearance. Copy, Save and OCR use the original image.\nSelect Apply to update existing and future windows.",
            L"窗口效果仅用于显示。复制、保存和文字识别使用原图。\n选择「应用」以更新现有及之后打开的窗口。"),
            0, 0, 364);
-    SelectPage(0);
-    ApplyUiFont();
-    LayoutControls();
+    RefreshVisualControls();
 }
 
 void SettingsWindow::ScrollSettings(int bar, int request) {
@@ -511,6 +604,9 @@ void SettingsWindow::ApplyUiFont() {
     if (m_font) ::DeleteObject(m_font);
     m_font = font;
     const auto theme = DesktopUiPreferences().theme;
+    settings_style::Style(m_hwnd);
+    const BOOL dark = !DesktopHighContrast() && theme == NSKRY_UI_THEME_DARK;
+    ::DwmSetWindowAttribute(m_hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark, sizeof(dark));
     desktop_style::StyleButtons(m_hwnd, theme, IDC_APPLY);
     desktop_style::StyleButtons(m_pageContent, theme, IDC_PLUGIN_SETTINGS, IDC_PLUGIN_UNINSTALL);
     if (m_interactionPage) desktop_style::StyleButtons(m_interactionPage->Hwnd(), theme);
@@ -521,16 +617,16 @@ void SettingsWindow::ApplyUiFont() {
     for (const auto &headings : {&m_generalHeadings, &m_pluginHeadings})
         for (const auto child : *headings)
             ::SendMessageW(child, WM_SETFONT, reinterpret_cast<WPARAM>(heading ? heading : font), TRUE);
-    for (auto* input : {m_inputPage.get(), m_jumpPage.get()}) {
-        if (!input) continue;
+    if (auto* input = m_inputPage.get()) {
         input->SetHeadingFont(heading ? heading : font);
         desktop_style::StyleButtons(input->Hwnd(), theme);
     }
     if (m_headingFont) ::DeleteObject(m_headingFont);
     m_headingFont = heading;
+    m_captureFields.HeadingFont(heading ? heading : font);
 }
 
-void SettingsWindow::PositionPage() {
+void SettingsWindow::PositionPage(bool layout) {
     RECT viewport{};
     ::GetClientRect(m_viewport, &viewport);
     const UINT dpi = ::GetDpiForWindow(m_hwnd);
@@ -538,15 +634,22 @@ void SettingsWindow::PositionPage() {
     const auto scroll = [&](int axis, int extent, int visible, int &offset) {
         const int view = ::MulDiv(visible, 96, dpi ? dpi : 96);
         offset = std::clamp(offset, 0, (std::max)(0, extent - view));
-        SCROLLINFO info{sizeof(info), static_cast<UINT>(SIF_RANGE | SIF_PAGE | SIF_POS | (axis == SB_VERT ? SIF_DISABLENOSCROLL : 0)),
+        SCROLLINFO info{sizeof(info), SIF_RANGE | SIF_PAGE | SIF_POS,
                         0, (std::max)(0, extent - 1), static_cast<UINT>(view), offset};
-        ::SetScrollInfo(m_viewport, axis, &info, TRUE);
+        if (layout) ::SetScrollInfo(m_viewport, axis, &info, TRUE);
+        else if (::GetScrollPos(m_viewport, axis) != offset) ::SetScrollPos(m_viewport, axis, offset, TRUE);
     };
     scroll(SB_HORZ, m_contentWidth, viewport.right, m_scrollX);
     scroll(SB_VERT, m_contentHeight, viewport.bottom, m_scrollY);
+    if (!layout) {
+        // Move the whole page as one unit. Retain valid pixels, including child controls.
+        ::SetWindowPos(m_pageContent, nullptr, -scale(m_scrollX), -scale(m_scrollY), 0, 0,
+                       SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_DEFERERASE);
+        return;
+    }
     ::SetWindowPos(m_pageContent, nullptr, -scale(m_scrollX), -scale(m_scrollY),
-                   scale(m_contentWidth), scale(m_contentHeight), SWP_NOZORDER | SWP_NOACTIVATE);
-    ::InvalidateRect(m_pageContent, nullptr, TRUE);
+                   scale(m_contentWidth), scale(m_contentHeight), SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS);
+    ::RedrawWindow(m_viewport, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN);
 }
 
 void SettingsWindow::LayoutControls() {
@@ -574,6 +677,9 @@ void SettingsWindow::LayoutControls() {
     move(m_apply, viewWidth - 120, viewHeight - 42, 104, 32);
 
     ::ShowScrollBar(m_viewport, SB_HORZ, FALSE);
+    // Reserve the page scrollbar before measuring cards. Dedicated lists own their scroll.
+    if (m_page == 1 || m_page == 5) ::ShowScrollBar(m_viewport, SB_VERT, FALSE);
+    else ::ShowScrollBar(m_viewport, SB_VERT, TRUE);
     RECT viewport{};
     ::GetClientRect(m_viewport, &viewport);
     const int width = (std::max)(252, logical(viewport.right));
@@ -582,32 +688,59 @@ void SettingsWindow::LayoutControls() {
     int bottom = 0;
 
     if (m_page == 0) {
-        const bool wide = content >= 590;
-        const int behaviorWidth = wide ? (content - 12) / 2 : content;
-        const int appearanceX = wide ? left + behaviorWidth + 12 : left;
-        const int appearanceY = wide ? 16 : 188;
-        m_generalCards[0] = {left, 16, left + behaviorWidth, 176};
-        m_generalCards[1] = {appearanceX, appearanceY, right, appearanceY + 160};
-        move(m_generalHeadings[0], left + 14, 25, behaviorWidth - 28, 26);
-        move(m_runAtStartup, left + 14, 58, behaviorWidth - 28, 30);
-        move(m_notifications, left + 14, 90, behaviorWidth - 28, 30);
-        move(m_hideMonitor, left + 14, 123, behaviorWidth - 28, 42);
-        move(m_generalHeadings[1], appearanceX + 14, appearanceY + 9, right - appearanceX - 28, 26);
-        const int bodyX = appearanceX + 14, controlsX = appearanceX + (right - appearanceX) * 2 / 5;
-        move(m_generalDecor[2], bodyX, appearanceY + 46, controlsX - bodyX - 4, 28);
-        move(m_generalDecor[3], bodyX, appearanceY + 91, controlsX - bodyX - 4, 28);
-        move(m_theme, controlsX, appearanceY + 45, right - controlsX - 14, 160);
-        move(m_language, controlsX, appearanceY + 90, right - controlsX - 14, 160);
-        const int section = appearanceY + 177;
-        move(m_generalHeadings[2], left, section, content, 28);
-        const int shortcutsHeight = m_jumpPage->ContentHeight();
-        move(m_jumpPage->Hwnd(), left, section + 32, content, shortcutsHeight);
-        bottom = section + 32 + shortcutsHeight;
+        const bool wide = content >= 580;
+        const int column = wide ? (content - 12) / 2 : content;
+        const int inner = column - 28;
+        m_generalCards.resize(m_generalHeadings.size());
+        int y = 12;
+        for (size_t i = 0; i < m_generalHeadings.size(); ++i) {
+            if (i == 2) y = m_captureFields.Layout(left, y, content, wide, move, m_generalCards);
+            const bool plugin = i >= 4;
+            const int x = left + (!plugin && wide && i % 2 ? column + 12 : 0);
+            const int body = x + 14;
+            const int span = plugin ? content - 28 : inner;
+            const int field = (std::min)(span * 3 / 5, 168);
+            const int value = body + span - field;
+            move(m_generalHeadings[i], body, y + 9, span, 24);
+            int line = y + 40;
+            auto toggle = [&](HWND item) { move(item, body, line, span, 36); line += 38; };
+            if (i == 0) toggle(m_detect);
+            if (i == 1) { toggle(m_hideMonitor); toggle(m_returnSource); }
+            if (i == 2) { toggle(m_runAtStartup); toggle(m_notifications); }
+            if (i == 3) {
+                for (auto item : {m_theme, m_language}) {
+                    move(m_generalDecor[item == m_theme ? 2 : 3], body, line, value - body - 6, 28);
+                    move(item, value, line, field, 160);
+                    line += 40;
+                }
+            }
+            for (auto key : m_quickKeys) if (key.card == i) {
+                const bool stacked = plugin && span < 380;
+                move(key.label, body, line, stacked ? span : value - body - 6, 30);
+                if (stacked) line += 30;
+                move(key.button, value, line, field, 30);
+                line += 38;
+            }
+            if (i == 0) {
+                const int choice = (std::min)(span / 2, 134);
+                move(GetDlgItem(m_pageContent, 315), body, line, span - choice - 6, 28);
+                move(GetDlgItem(m_pageContent, 316), body + span - choice, line, choice, 130);
+            }
+            const int end = plugin ? line + 6 : y + (i == 0 || (wide && i == 1) ? 200 : i == 3 && !wide ? 126 : 162);
+            m_generalCards[i] = {x, y, x + span + 28, end};
+            if (!wide || plugin || i % 2) y = end + 12;
+        }
+        bottom = y;
     } else if (m_page == 1) {
-        const int hintHeight = content < 480 ? 80 : 54;
-        move(m_hotkeyDecor.front(), left, 12, content, hintHeight);
-        const int listStart = 16 + hintHeight;
-        bottom = (std::max)(300, availableHeight - 16);
+        const bool narrow = content < (DesktopUiChinese() ? 450 : 596);
+        const int search = narrow ? content : (std::min)(content / 2, 360);
+        const int caption = DesktopUiChinese() ? 40 : 58;
+        move(m_hotkeyDecor[1], left, 12, caption, 30);
+        move(m_search, left + caption + 10, 18, search - caption - 20, 20);
+        move(m_hotkeyDecor.back(), narrow ? left : left + search + 12, narrow ? 46 : 12,
+             narrow ? content : content - search - 12, 30);
+        const int listStart = narrow ? 80 : 56;
+        bottom = (std::max)(listStart + 64, availableHeight - 16);
         move(m_inputPage->Hwnd(), left, listStart, content, bottom - listStart);
     } else if (m_page == 2) {
         const bool wide = content >= 570;
@@ -657,19 +790,29 @@ void SettingsWindow::LayoutControls() {
     }
     m_contentWidth = width;
     m_contentHeight = bottom + 16;
-    PositionPage();
+    PositionPage(true);
 }
 
 void SettingsWindow::SelectPage(int page) {
     if (page < 0 || page >= TabCtrl_GetItemCount(m_tab)) return;
     if (m_page != page) m_scrollX = m_scrollY = m_wheelRemainder = 0;
+    if (page == 5 && !m_interactionPage) {
+        m_interactionPage = std::make_unique<InteractionPage>(m_pageContent);
+        m_interactionPage->Load(m_appliedDraft.interaction);
+        ApplyUiFont();
+    }
+    if (page == 4 && m_visualControls.empty()) {
+        CreateEffects();
+        ApplyUiFont();
+    }
     m_page = page;
     TabCtrl_SetCurSel(m_tab, page);
     const bool general = page == 0, hotkeys = page == 1, plugins = page == 2, about = page == 3;
     ShowControl(m_runAtStartup, general); ShowControl(m_notifications, general); ShowControl(m_theme, general); ShowControl(m_language, general);
     ShowControl(m_hideMonitor, general);
+    m_captureFields.Show(general);
     if(m_inputPage)ShowControl(m_inputPage->Hwnd(),hotkeys);
-    if(m_jumpPage)ShowControl(m_jumpPage->Hwnd(),general);
+
     if(m_interactionPage)ShowControl(m_interactionPage->Hwnd(),page==5);
     ShowControl(m_pluginList, plugins); ShowControl(m_pluginToggle, plugins); ShowControl(m_pluginUninstall, plugins); ShowControl(m_pluginInstall, plugins); ShowControl(m_pluginCheckUpdates, plugins);
     if (plugins) RefreshPluginList();
@@ -687,6 +830,11 @@ void SettingsWindow::SelectPage(int page) {
     ::InvalidateRect(m_hwnd, nullptr, TRUE);
 }
 
+void SettingsWindow::SyncCaptureControls() {
+    SendMessageW(m_detect, BM_SETCHECK, m_captureDraft.detectElements, 0);
+    SendMessageW(m_returnSource, BM_SETCHECK, m_captureDraft.pipReturnOnDoubleClick, 0);
+}
+
 void SettingsWindow::RefreshFromServices() {
     if (!m_services.getSettings) return; const UserSettings settings = m_services.getSettings();
     ::SendMessageW(m_runAtStartup, BM_SETCHECK, settings.runAtStartup ? BST_CHECKED : BST_UNCHECKED, 0);
@@ -696,7 +844,11 @@ void SettingsWindow::RefreshFromServices() {
     if(m_interactionPage)m_interactionPage->Load(settings.interaction);
     const int selection = settings.theme == L"light" ? 1 : settings.theme == L"dark" ? 2 : 0; ::SendMessageW(m_theme, CB_SETCURSEL, selection, 0);
     ::SendMessageW(m_language, CB_SETCURSEL, settings.language == L"zh-CN" ? 1 : settings.language == L"en" ? 2 : 0, 0);
-    m_visualDraft = settings.visuals; RefreshVisualControls();
+    m_captureDraft = settings.capture;
+    m_captureFields.Load(m_captureDraft);
+    SyncCaptureControls();
+    m_visualDraft = settings.visuals;
+    if (!m_visualControls.empty()) RefreshVisualControls();
     m_appliedDraft = ReadSettingsDraft();
     m_hasDraft = true;
     RefreshDirtyState();
@@ -770,6 +922,8 @@ UserSettings SettingsWindow::ReadSettingsDraft(bool commit) const {
     settings.runAtStartup = ::SendMessageW(m_runAtStartup, BM_GETCHECK, 0, 0) == BST_CHECKED;
     settings.notifications = ::SendMessageW(m_notifications, BM_GETCHECK, 0, 0) == BST_CHECKED;
     settings.hideMonitorOnSourceFocus = ::SendMessageW(m_hideMonitor, BM_GETCHECK, 0, 0) == BST_CHECKED;
+    settings.capture = m_captureDraft;
+    m_captureFields.Read(settings.capture);
     settings.visuals = m_visualDraft;
     if (m_inputPage) {
         if (commit) m_inputPage->Store(settings);
@@ -786,11 +940,12 @@ void SettingsWindow::RefreshDirtyState() {
     if (!m_apply) return;
     const bool changed = m_hasDraft && ReadSettingsDraft() != m_appliedDraft;
     const bool editablePage = m_page == 0 || m_page == 1 || m_page == 4 || m_page == 5;
+    const bool resize = bool(GetWindowLongPtrW(m_footer, GWL_STYLE) & WS_VISIBLE) != (editablePage || changed);
     ShowControl(m_footer, editablePage || changed);
     ShowControl(m_dirty, changed);
     ShowControl(m_apply, editablePage || changed);
     SetText(m_dirty, UiText(L"Unsaved changes", L"有未应用的更改"));
-    LayoutControls();
+    if (resize && m_hasDraft) LayoutControls();
     ::EnableWindow(m_apply, changed);
 }
 
@@ -807,7 +962,8 @@ bool SettingsWindow::ApplySettings() {
         const int page = m_page;
         m_hasDraft = false;
         m_effectPlacements.clear();
-        m_inputPage.reset(); m_jumpPage.reset(); m_interactionPage.reset();
+        m_inputPage.reset(); m_quickKeys.clear(); m_interactionPage.reset();
+        std::fill(std::begin(m_visualSliders), std::end(m_visualSliders), nullptr);
         while (HWND child = ::GetWindow(m_hwnd, GW_CHILD)) ::DestroyWindow(child);
         m_tab = m_apply = m_viewport = m_pageContent = nullptr;
         m_generalDecor.clear(); m_hotkeyDecor.clear(); m_visualControls.clear();

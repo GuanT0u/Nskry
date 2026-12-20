@@ -16,7 +16,7 @@ class InteractionPage {
   private:
     static LRESULT CALLBACK Proc(HWND, UINT, WPARAM, LPARAM);
     LRESULT Handle(UINT, WPARAM, LPARAM);
-    void Layout();
+    void Layout(bool scrolling = false);
     void Scroll(int);
     struct Item {
         HWND hwnd;

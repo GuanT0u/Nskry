@@ -29,6 +29,7 @@ private:
     HWINEVENTHOOK m_foregroundHook{}, m_destroyHook{};
     bool m_global{}, m_sourceGone{}, m_hidden{}, m_paused{}, m_released{}, m_pending{}, m_shuttingDown{};
     bool m_closeReported{};
+    bool m_observedSourceUnfocused{};
     MonitorHideOverride m_override = MonitorHideOverride::FollowGlobal;
     std::function<bool()> m_protected;
     Update m_update;

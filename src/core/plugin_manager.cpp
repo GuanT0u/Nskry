@@ -129,6 +129,7 @@ bool PluginManager::LoadPlugin(const PluginRecord &record) {
     const NskryPluginInfo *runtimeInfo = nullptr;
     bool initialized = false;
     bool initAttempted = false;
+    PluginEntry entry;
     try {
         runtimeInfo = fnInfo();
         initialized = runtimeInfo && runtimeInfo->structSize >= sizeof(NskryPluginInfo) &&
@@ -136,7 +137,10 @@ bool PluginManager::LoadPlugin(const PluginRecord &record) {
                       record.manifest.apiVersion == runtimeInfo->apiVersion && record.manifest.id == runtimeInfo->id &&
                       record.manifest.version == runtimeInfo->version;
         if (initialized) {
-            if (m_graphicsProvider)
+            // API2 plugins may retain borrowed device pointers until shutdown.
+            // Only skip creation for DLLs explicitly opting out of that contract.
+            entry.needsHostD3D = !(runtimeInfo->caps & NSKRY_CAP_NO_HOST_D3D);
+            if (entry.needsHostD3D && m_graphicsProvider)
                 m_graphicsProvider(m_hostContext);
             initAttempted = true;
             if (record.manifest.ocrLayoutClientApi) {
@@ -188,7 +192,6 @@ bool PluginManager::LoadPlugin(const PluginRecord &record) {
         return false;
     }
 
-    PluginEntry entry;
     entry.fnCaptureAction = captureAction;
     entry.fnShowSettings = showSettings;
     entry.fnTranslateText = translateText;
@@ -241,15 +244,25 @@ void PluginManager::NotifyUiPreferences(HMODULE module) const {
     set(m_uiPreferencesProvider ? &ui : nullptr);
 }
 
+bool PluginManager::PreviewImage(const std::wstring &pluginId, const NskryHostContext &context) {
+    return Preview(pluginId, context, "nskry_plugin_preview_image_v1");
+}
+
 bool PluginManager::PreviewSelection(const std::wstring &pluginId, const NskryHostContext &context) {
+    return Preview(pluginId, context, "nskry_plugin_preview_selection_v1");
+}
+
+bool PluginManager::Preview(const std::wstring &pluginId, NskryHostContext context, const char *exportName) {
     if (!EnsureLoaded(pluginId)) return false;
     const auto entry = m_plugins.find(pluginId);
     if (entry == m_plugins.end()) return false;
     const auto preview = reinterpret_cast<NskryPreviewSelectionV1>(
-        ::GetProcAddress(entry->second.hModule, "nskry_plugin_preview_selection_v1"));
+        ::GetProcAddress(entry->second.hModule, exportName));
     if (!preview) return false;
     try {
         NotifyUiPreferences(entry->second.hModule);
+        if (entry->second.needsHostD3D && m_graphicsProvider)
+            m_graphicsProvider(context);
         return preview(&context) != 0;
     } catch (...) {
         return false;
@@ -268,7 +281,7 @@ bool PluginManager::ExecutePlugin(const std::wstring &pluginId, const NskryHostC
     try {
         NotifyUiPreferences(it->second.hModule);
         auto context = hostContext;
-        if (m_graphicsProvider)
+        if (it->second.needsHostD3D && m_graphicsProvider)
             m_graphicsProvider(context);
         if (!actionId.empty()) {
             NskryCaptureActionV1 action{sizeof(action), 1, actionId.c_str(), &context};
@@ -365,18 +378,31 @@ int32_t PluginManager::TranslateText(const NskryTextTranslationV1 *request, Nskr
 
 bool PluginManager::ExecuteCommand(const std::wstring &id, const std::wstring &local, std::wstring &error) {
     error.clear();
-    const auto loaded = m_plugins.find(id);
     const auto *record = m_registry ? m_registry->Find(id) : nullptr;
-    if (!record || record->manifest.commandApi != 1 || loaded == m_plugins.end() || !loaded->second.fnCommand) {
+    if (!record || record->manifest.commandApi != 1) {
         error = L"No active plugin session for this command.";
         return false;
     }
     const auto full = L"plugin." + id + L"." + local;
-    if (std::none_of(record->manifest.shortcuts.begin(), record->manifest.shortcuts.end(),
-                     [&](const auto &row) { return row.pluginCommand && row.id == full; })) {
+    const auto& commands=record->manifest.shortcuts;
+    const auto command=std::find_if(commands.begin(),commands.end(),
+        [&](const auto &row) { return row.pluginCommand && row.id == full; });
+    if (command==commands.end()) {
         error = L"Undeclared plugin command.";
         return false;
     }
+    // Session commands (e.g. stop recording) must never start a plugin.
+    const bool activate=command->loadForCommand;
+    if (activate && !EnsureLoaded(id)) {
+        error=L"Plugin is unavailable or disabled.";
+        return false;
+    }
+    const auto loaded=m_plugins.find(id);
+    if (loaded==m_plugins.end() || !loaded->second.fnCommand) {
+        error=L"No active plugin session for this command.";
+        return false;
+    }
+    if (activate) NotifyUiPreferences(loaded->second.hModule);
     wchar_t text[512]{};
     NskryCommandV1 request{sizeof(request), 1, local.c_str()};
     NskryCommandResultV1 result{sizeof(result), 1, text, 512};
@@ -522,7 +548,8 @@ std::vector<PluginImageAction> PluginManager::GetEnabledImageActions() const {
         return actions;
     for (const PluginRecord *record : m_registry->GetAll()) {
         if (record->enabled && record->manifest.postCapture && record->manifest.IsCompatibleWithHost())
-            actions.push_back({record->manifest.id, record->manifest.name});
+            actions.push_back({record->manifest.id, record->manifest.name,
+                record->manifest.toolbarIcon, record->manifest.imagePreviewApi == 1});
     }
     return actions;
 }

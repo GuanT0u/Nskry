@@ -1,3 +1,5 @@
+#include "ui/shortcut_layout.h"
+#include "nskry_native_controls.h"
 #include "ui/ui_preferences.h"
 #include "ui/settings/input_page.h"
 #include "pch.h"
@@ -23,9 +25,8 @@ UINT RecordedKey(WPARAM key, LPARAM flags) {
     return UINT(key);
 }
 } // namespace
-InputPage::InputPage(HWND parent, std::vector<ShortcutDefinition> definitions, bool jumps,
-                     std::function<void(bool)> recording, std::function<void(const std::wstring &)> navigate)
-    : m_jumps(jumps), m_recordState(std::move(recording)), m_navigate(std::move(navigate)) {
+InputPage::InputPage(HWND parent, std::vector<ShortcutDefinition> definitions, std::function<void(bool)> recording)
+    : m_recordState(std::move(recording)) {
     static std::once_flag once;
     std::call_once(once, [] {
         WNDCLASSW c{};
@@ -36,7 +37,7 @@ InputPage::InputPage(HWND parent, std::vector<ShortcutDefinition> definitions, b
         c.lpszClassName = L"NskryInputPage";
         RegisterClassW(&c);
     });
-    const DWORD style = WS_CHILD | WS_CLIPCHILDREN | (m_jumps ? 0 : WS_VSCROLL);
+    const DWORD style = WS_CHILD | WS_CLIPCHILDREN | WS_VSCROLL;
     m_hwnd = CreateWindowExW(WS_EX_CONTROLPARENT, L"NskryInputPage", L"", style, 0, 0, 10, 10, parent,
                              nullptr, GetModuleHandleW(nullptr), this);
     auto create = [&](const wchar_t *cls, const std::wstring &text, DWORD style, int id) {
@@ -45,98 +46,79 @@ InputPage::InputPage(HWND parent, std::vector<ShortcutDefinition> definitions, b
         SendMessageW(w, WM_SETFONT, WPARAM(GetStockObject(DEFAULT_GUI_FONT)), FALSE);
         return w;
     };
-    int y = 8;
-    const auto belongs = [jumps](const ShortcutDefinition& definition, int section) {
-        const int group = definition.pluginId.empty() ? 0 : definition.official ? 1 : 2;
-        return group == section && (!jumps || definition.generalJump);
-    };
-    for (int section = 0; section < 3; ++section) {
-        if (std::none_of(definitions.begin(), definitions.end(), [&](const auto& row) { return belongs(row, section); }))
-            continue;
-        m_headings.push_back({create(L"STATIC",
-                                     section == 0   ? UiText(L"General / Core", L"常规／核心")
-                                     : section == 1 ? UiText(L"Official plugin profiles", L"官方插件")
-                                                    : UiText(L"Third-party plugins", L"第三方插件"),
-                                     0, 0),
-                              y, m_rows.size()});
-        y += 32;
+    using namespace shortcut_layout;
+    m_empty = create(L"STATIC", UiText(L"No matching shortcuts", L"没有匹配的快捷键"), SS_CENTER, 0);
+    for (auto group : {Global, Selection, Annotation, Editor, Plugin}) {
         std::wstring last;
-        for (auto &definition : definitions) {
-            if (!belongs(definition, section))
-                continue;
-            if (!definition.pluginId.empty() && last != definition.pluginId) {
-                last = definition.pluginId;
-                m_headings.push_back({create(L"STATIC", definition.pluginName, 0, 0), y, m_rows.size()});
-                y += 26;
+        bool first = true;
+        for (const auto& def : definitions) {
+            if ((def.pluginId.empty() ? Category(def.id) : Plugin) != group) continue;
+            if (first || last != def.pluginId) {
+                first = false;
+                last = def.pluginId;
+                std::wstring title = Title(group, DesktopUiChinese());
+                if (!def.pluginName.empty()) title += L"  ·  " + def.pluginName;
+                m_headings.push_back({create(L"STATIC", title, SS_NOPREFIX | SS_ENDELLIPSIS, 0),
+                                      0, m_rows.size(), title});
             }
-            Row row;
-            row.definition = definition;
-            row.y = y;
-            m_rows.push_back(std::move(row));
-            y += 52;
+            m_rows.push_back({def});
         }
-        y += 10;
     }
-    m_height = m_baseHeight = y;
     Layout();
 }
 InputPage::~InputPage() {
     StopRecording();
+    for (auto& row : m_rows) if (row.key) RemoveWindowSubclass(row.key, KeyProc, 1);
     if (m_hwnd)
         DestroyWindow(m_hwnd);
 }
 void InputPage::CreateRow(size_t i) {
     auto &row = m_rows[i];
     auto create = [&](const wchar_t *cls, const std::wstring &text, DWORD flags, int id) {
-        HWND w = CreateWindowExW(0, cls, text.c_str(), WS_CHILD | WS_VISIBLE | flags, 0, 0, 10, 10, m_hwnd,
+        HWND w = CreateWindowExW(0, cls, text.c_str(), WS_CHILD | flags, 0, 0, 10, 10, m_hwnd,
                                  HMENU(INT_PTR(id)), nullptr, nullptr);
         SendMessageW(w, WM_SETFONT, WPARAM(m_font ? m_font : GetStockObject(DEFAULT_GUI_FONT)), FALSE);
         return w;
     };
-    if (!m_jumps) {
-        row.label = create(L"STATIC", row.definition.label, SS_NOPREFIX, 0);
-        const auto &value = m_values.try_emplace(row.definition.id, row.definition.defaultShortcut).first->second;
-        row.display = create(L"STATIC", value.empty() ? UiText(L"Not set", L"未设置") : value, SS_CENTERIMAGE, 0);
-    }
-    row.record = create(L"BUTTON", m_jumps ? UiText(L"Shortcut · ", L"快捷键 · ") + row.definition.label : UiText(L"Record", L"录制"),
-                        BS_PUSHBUTTON | WS_TABSTOP, 10000);
-    SetWindowLongPtrW(row.record, GWLP_USERDATA, LONG_PTR(i + 1));
-    if (!m_jumps) {
-        row.edit = create(L"EDIT", m_values.at(row.definition.id), WS_BORDER | ES_AUTOHSCROLL | WS_TABSTOP, 30000);
-        ShowWindow(row.edit, SW_HIDE);
-        SetWindowSubclass(row.edit, EditProc, i, DWORD_PTR(this));
-        row.type = create(L"BUTTON", UiText(L"Type", L"输入"), BS_PUSHBUTTON | WS_TABSTOP, 10001);
-        row.remove = create(L"BUTTON", UiText(L"Delete", L"删除"), BS_PUSHBUTTON | WS_TABSTOP, 10002);
-        SetWindowLongPtrW(row.type, GWLP_USERDATA, LONG_PTR(i + 1));
-        SetWindowLongPtrW(row.remove, GWLP_USERDATA, LONG_PTR(i + 1));
-    }
+    row.label = create(L"STATIC", row.definition.label, SS_NOPREFIX, 0);
+    const auto& value = m_values.try_emplace(row.definition.id, row.definition.defaultShortcut).first->second;
+    row.display = create(L"BUTTON", value.empty() ? UiText(L"Not set", L"未设置") : value, BS_PUSHBUTTON | WS_TABSTOP, 10000);
+    row.edit = create(L"EDIT", value, WS_BORDER | ES_AUTOHSCROLL | WS_TABSTOP, 30000);
+    SetWindowSubclass(row.edit, EditProc, i, DWORD_PTR(this));
+    row.type = create(L"BUTTON", UiText(L"Type", L"输入"), BS_PUSHBUTTON | WS_TABSTOP, 10001);
+    row.remove = create(L"BUTTON", UiText(L"Clear", L"清除"), BS_PUSHBUTTON | WS_TABSTOP, 10002);
+    for (auto button : {row.display, row.type, row.remove})
+        SetWindowLongPtrW(button, GWLP_USERDATA, LONG_PTR(i + 1));
     const auto theme = DesktopUiPreferences().theme;
-    desktop_style::StyleButton(row.record, theme);
+    native_controls::StyleField(row.edit, theme, DesktopHighContrast());
+    desktop_style::StyleButton(row.display, theme);
     desktop_style::StyleButton(row.type, theme);
     desktop_style::StyleButton(row.remove, theme);
 }
 void InputPage::ReleaseRow(size_t i) {
     TypeDone(i);
     auto &r = m_rows[i];
-    for (HWND w : {r.label, r.display, r.edit, r.record, r.type, r.remove})
+    for (HWND w : {r.label, r.display, r.edit, r.type, r.remove})
         if (w)
             DestroyWindow(w);
-    r.label = r.display = r.edit = r.record = r.type = r.remove = nullptr;
+    r.label = r.display = r.edit = r.type = r.remove = nullptr;
 }
 void InputPage::Load(const UserSettings &settings) {
     StopRecording();
     m_values = settings.shortcuts;
+    m_filterDirty = true;
     for (size_t i = 0; i < m_rows.size(); ++i) {
         auto &row = m_rows[i];
         if (!m_values.contains(row.definition.id))
             m_values[row.definition.id] = row.definition.defaultShortcut;
         const auto &value = m_values[row.definition.id];
-        SetWindowTextW(row.display, value.empty() ? UiText(L"Not set", L"未设置") : value.c_str());
-        SetWindowTextW(row.edit, value.c_str());
+        UpdateKey(row);
+        if (!row.edit) continue;
+        if (Text(row.edit) != value) SetWindowTextW(row.edit, value.c_str());
         ShowWindow(row.edit, SW_HIDE);
-        if (!m_jumps)
-            ShowWindow(row.display, SW_SHOW);
+        ShowWindow(row.display, SW_SHOW);
     }
+    Layout();
 }
 void InputPage::Draft(UserSettings &settings) const {
     settings.shortcuts = m_values;
@@ -162,8 +144,7 @@ void InputPage::TypeDone(size_t i) {
     if (row.edit && (GetWindowLongPtrW(row.edit, GWL_STYLE) & WS_VISIBLE)) {
         m_values[row.definition.id] = Text(row.edit);
         ::PostMessageW(::GetParent(m_hwnd), WM_NSKRY_SETTINGS_DIRTY, 0, 0);
-        SetWindowTextW(row.display,
-                       m_values[row.definition.id].empty() ? UiText(L"Not set", L"未设置") : m_values[row.definition.id].c_str());
+        UpdateKey(row);
         ShowWindow(row.edit, SW_HIDE);
         ShowWindow(row.display, SW_SHOW);
     }
@@ -178,9 +159,8 @@ void InputPage::StopRecording(bool accept) {
         m_values[row.definition.id] = m_recorder.Text(row.definition.kind == input::Kind::Wheel);
         ::PostMessageW(::GetParent(m_hwnd), WM_NSKRY_SETTINGS_DIRTY, 0, 0);
     }
-    const auto &value = m_values[row.definition.id];
-    SetWindowTextW(row.display, value.empty() ? UiText(L"Not set", L"未设置") : value.c_str());
-    SetWindowTextW(row.record, UiText(L"Record", L"录制"));
+    UpdateKey(row);
+    m_inline = nullptr;
     if (m_recordState)
         m_recordState(false);
     m_recorder.Reset();
@@ -195,11 +175,76 @@ void InputPage::BeginRecord(size_t i) {
         TypeDone(j);
     m_recording = int(i);
     m_recorder.Reset();
-    SetWindowTextW(m_rows[i].record, UiText(L"Cancel", L"取消"));
-    SetWindowTextW(m_rows[i].display, UiText(L"Press keys...", L"请按快捷键…"));
+    SetWindowTextW(m_inline ? m_inline : m_rows[i].display, UiText(L"Press keys…", L"请按快捷键…"));
     if (m_recordState)
         m_recordState(true);
-    SetFocus(m_hwnd);
+    SetFocus(m_inline ? m_inline : m_hwnd);
+}
+void InputPage::UpdateKey(Row& row) {
+    const auto& value = m_values.at(row.definition.id);
+    for (auto button : {row.display, row.key})
+        if (button) SetWindowTextW(button, value.empty() ? UiText(L"Not set", L"未设置") : value.c_str());
+}
+void InputPage::BindKey(HWND button, const std::wstring& id) {
+    for (auto& row : m_rows) if (row.definition.id == id) {
+        row.key = button;
+        SetWindowSubclass(button, KeyProc, 1, DWORD_PTR(this));
+        return;
+    }
+}
+bool InputPage::StartInline(HWND button) {
+    for (size_t i = 0; i < m_rows.size(); ++i) if (button && m_rows[i].key == button) {
+        if (m_inline == button) StopRecording();
+        else {
+            StopRecording();
+            m_inline = button;
+            BeginRecord(i);
+        }
+        return true;
+    }
+    return false;
+}
+LRESULT CALLBACK InputPage::KeyProc(HWND w, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR id, DWORD_PTR ref) {
+    auto self = reinterpret_cast<InputPage*>(ref);
+    if (msg == WM_NCDESTROY) RemoveWindowSubclass(w, KeyProc, id);
+    if (self->m_inline == w) {
+        if (msg == WM_KILLFOCUS) self->StopRecording();
+        if (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN || msg == WM_KEYUP || msg == WM_SYSKEYUP)
+            return self->Handle(msg, wp, lp);
+    }
+    return DefSubclassProc(w, msg, wp, lp);
+}
+void InputPage::Filter(std::wstring_view query) {
+    StopRecording();
+    m_query = query;
+    m_filterDirty = true;
+    m_scroll = 0;
+    Layout();
+}
+void InputPage::Reflow() {
+    m_filterDirty = false;
+    int yNext = 4;
+    using shortcut_layout::Matches;
+    for (size_t h = 0; h < m_headings.size(); ++h) {
+        auto& heading = m_headings[h];
+        const auto end = h + 1 < m_headings.size() ? m_headings[h + 1].rowsBefore : m_rows.size();
+        heading.y = -1;
+        const bool all = Matches(heading.title, m_query);
+        for (size_t i = heading.rowsBefore; i < end; ++i) {
+            auto& row = m_rows[i];
+            row.y = -1;
+            if (!all && !Matches(row.definition.label, m_query) &&
+                (!m_values.contains(row.definition.id) || !Matches(m_values.at(row.definition.id), m_query))) continue;
+            if (heading.y < 0) {
+                heading.y = yNext;
+                yNext += 30;
+            }
+            row.y = yNext;
+            yNext += 42 + m_extraRowHeight;
+        }
+        if (heading.y >= 0) yNext += 12;
+    }
+    m_height = yNext;
 }
 void InputPage::Layout() {
     RECT r{};
@@ -208,52 +253,50 @@ void InputPage::Layout() {
     const int units = dpi ? dpi : 96;
     const auto move = [units](HWND control, HWND, int x, int y, int w, int h, UINT flags) {
         const auto scale = [units](int n) { return ::MulDiv(n, units, 96); };
-        ::SetWindowPos(control, nullptr, scale(x), scale(y), scale(w), scale(h), flags);
+        ::SetWindowPos(control, nullptr, scale(x), scale(y), scale(w), scale(h), flags | SWP_NOCOPYBITS | SWP_NOREDRAW);
     };
     r.right = ::MulDiv(r.right, 96, units);
     r.bottom = ::MulDiv(r.bottom, 96, units);
-    const int w = r.right;
-    m_extraRowHeight = !m_jumps && w < 616 ? 30 : 0;
-    m_height = m_baseHeight + static_cast<int>(m_rows.size()) * m_extraRowHeight;
-    if (!m_jumps) {
+    if (r.right <= 10 || r.bottom <= 10) return;
+    const int w = (std::max)(150L, r.right);
+    const int extra = w < 490 ? 32 : 0;
+    if (extra != m_extraRowHeight || m_filterDirty) {
+        m_extraRowHeight = extra;
+        Reflow();
+    }
+    {
         m_scroll = std::clamp(m_scroll, 0, (std::max)(0, m_height - static_cast<int>(r.bottom)));
         SCROLLINFO info{sizeof(info), SIF_RANGE | SIF_PAGE | SIF_POS, 0, (std::max)(0, m_height - 1),
                         UINT((std::max)(0L, r.bottom)), m_scroll};
         SetScrollInfo(m_hwnd, SB_VERT, &info, TRUE);
     }
-    for (auto h : m_headings)
-        move(h.hwnd, nullptr, 8, h.y + static_cast<int>(h.rowsBefore) * m_extraRowHeight - m_scroll, (std::max)(1, w - 16), 24, SWP_NOZORDER | SWP_NOACTIVATE);
+    constexpr UINT flags = SWP_NOZORDER | SWP_NOACTIVATE;
+    move(m_empty, nullptr, 0, 24, w, 28, flags | (m_height == 4 ? SWP_SHOWWINDOW : SWP_HIDEWINDOW));
+    for (const auto& h : m_headings)
+        move(h.hwnd, nullptr, 4, h.y - m_scroll, (std::max)(1, w - 8), 24,
+             flags | (h.y < 0 ? SWP_HIDEWINDOW : SWP_SHOWWINDOW));
     for (size_t i = 0; i < m_rows.size(); ++i) {
-        auto &row = m_rows[i];
-        const int top = RowTop(i);
-        const bool visible = m_jumps || (top + 52 + m_extraRowHeight >= m_scroll && top <= m_scroll + r.bottom + 52);
-        if (!visible) {
-            if (row.label)
-                ReleaseRow(i);
+        auto& row = m_rows[i];
+        const int y = RowTop(i) - m_scroll;
+        if (row.y < 0 || y + 42 + m_extraRowHeight < 0 || y > r.bottom + 32) {
+            if (row.label) ReleaseRow(i);
             continue;
         }
-        if (!row.record)
-            CreateRow(i);
-        const int y = top - m_scroll;
-        if (m_jumps) {
-            move(row.record, nullptr, 16, y, (std::max)(1, w - 32), 34, SWP_NOZORDER | SWP_NOACTIVATE);
-        } else {
-            const bool compact = m_extraRowHeight != 0;
-            const int labelW = compact ? w - 16 : (std::max)(140, w - 470);
-            const int valueX = compact ? 8 : labelW + 14;
-            const int commandY = compact ? y + 38 : y;
-            const int buttonWidth = compact ? (std::max)(42, (w - 104) / 3) : 72;
-            const int valueW = compact ? (std::max)(58, w - 32 - 3 * buttonWidth) : 170;
-            const int buttonsX = valueX + valueW + 6;
-            move(row.label, nullptr, 8, y, labelW, compact ? 38 : 44, SWP_NOZORDER | SWP_NOACTIVATE);
-            for (HWND c : {row.display, row.edit})
-                move(c, nullptr, valueX, commandY, valueW, 32, SWP_NOZORDER | SWP_NOACTIVATE);
-            move(row.record, nullptr, buttonsX, commandY, buttonWidth, 32, SWP_NOZORDER | SWP_NOACTIVATE);
-            move(row.type, nullptr, buttonsX + buttonWidth + 4, commandY, buttonWidth, 32, SWP_NOZORDER | SWP_NOACTIVATE);
-            move(row.remove, nullptr, buttonsX + 2 * (buttonWidth + 4), commandY, buttonWidth, 32, SWP_NOZORDER | SWP_NOACTIVATE);
-        }
+        const bool created = !row.display;
+        if (created) CreateRow(i);
+        const UINT show = created ? SWP_SHOWWINDOW : 0;
+        const int keyWidth = m_extraRowHeight ? (std::min)(184, w - 124) : 174;
+        const int keyX = m_extraRowHeight ? 4 : w - keyWidth - 122;
+        const int line = y + m_extraRowHeight;
+        move(row.label, nullptr, 4, y + 5, m_extraRowHeight ? w - 8 : keyX - 12, m_extraRowHeight ? 27 : 37, flags | show);
+        move(row.display, nullptr, keyX, line, keyWidth, 32, flags | show);
+        move(row.edit, nullptr, keyX, line, keyWidth, 32, flags);
+        move(row.type, nullptr, keyX + keyWidth + 6, line, 52, 32, flags | show);
+        move(row.remove, nullptr, keyX + keyWidth + 64, line, 52, 32, flags | show);
     }
-    InvalidateRect(m_hwnd, nullptr, FALSE);
+    // Moving many siblings individually can copy an overlapping neighbour's pixels.
+    // Invalidate the final arrangement once, including newly exposed background.
+    RedrawWindow(m_hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN);
 }
 void InputPage::Scroll(int offset) {
     StopRecording();
@@ -263,7 +306,9 @@ void InputPage::Scroll(int offset) {
     const int units = dpi ? dpi : 96;
     r.right = ::MulDiv(r.right, 96, units);
     r.bottom = ::MulDiv(r.bottom, 96, units);
-    m_scroll = std::clamp(offset, 0, (std::max)(0, m_height - int(r.bottom)));
+    const int next = std::clamp(offset, 0, (std::max)(0, m_height - int(r.bottom)));
+    if (next == m_scroll) return;
+    m_scroll = next;
     Layout();
 }
 void InputPage::EnsureVisible(HWND control) {
@@ -325,11 +370,9 @@ LRESULT InputPage::Handle(UINT m, WPARAM p, LPARAM l) {
     switch (m) {
     case WM_SETFONT: m_font = reinterpret_cast<HFONT>(p); return 0;
     case WM_SIZE:
-        if (m_jumps) Layout();
-        else Scroll(m_scroll);
+        Layout();
         return 0;
     case WM_MOUSEWHEEL:
-        if (m_jumps) break;
         if (m_recording >= 0 && m_rows[m_recording].definition.kind == input::Kind::Wheel) {
             StopRecording(true);
             return 0;
@@ -337,7 +380,6 @@ LRESULT InputPage::Handle(UINT m, WPARAM p, LPARAM l) {
         Scroll(m_scroll - GET_WHEEL_DELTA_WPARAM(p) / WHEEL_DELTA * 100);
         return 0;
     case WM_VSCROLL: {
-        if (m_jumps) break;
         SCROLLINFO s{sizeof(s), SIF_ALL};
         GetScrollInfo(m_hwnd, SB_VERT, &s);
         int pos = m_scroll;
@@ -354,6 +396,7 @@ LRESULT InputPage::Handle(UINT m, WPARAM p, LPARAM l) {
         case SB_PAGEDOWN:
             pos += int(s.nPage);
             break;
+        case SB_THUMBPOSITION:
         case SB_THUMBTRACK:
             pos = s.nTrackPos;
             break;
@@ -365,7 +408,7 @@ LRESULT InputPage::Handle(UINT m, WPARAM p, LPARAM l) {
     case WM_SYSKEYDOWN:
         if (m_recording >= 0) {
             m_recorder.Down(RecordedKey(p, l));
-            SetWindowTextW(m_rows[m_recording].display,
+            SetWindowTextW(m_inline ? m_inline : m_rows[m_recording].display,
                            m_recorder.Text(m_rows[m_recording].definition.kind == input::Kind::Wheel).c_str());
             return 0;
         }
@@ -395,14 +438,9 @@ LRESULT InputPage::Handle(UINT m, WPARAM p, LPARAM l) {
         const size_t index = stored > 0 ? size_t(stored - 1) : m_rows.size();
         if (id >= 10000 && id <= 10002 && index < m_rows.size() && HIWORD(p) == BN_CLICKED &&
             GetParent(sender) == m_hwnd &&
-            sender == (action == 0   ? m_rows[index].record
+            sender == (action == 0   ? m_rows[index].display
                        : action == 1 ? m_rows[index].type
                                      : m_rows[index].remove)) {
-            if (m_jumps) {
-                if (m_navigate)
-                    m_navigate(m_rows[index].definition.id);
-                return 0;
-            }
             if (action == 0)
                 BeginRecord(index);
             else {
@@ -419,7 +457,7 @@ LRESULT InputPage::Handle(UINT m, WPARAM p, LPARAM l) {
                     ShowWindow(row.edit, SW_HIDE);
                     m_values[row.definition.id].clear();
                     ::PostMessageW(::GetParent(m_hwnd), WM_NSKRY_SETTINGS_DIRTY, 0, 0);
-                    SetWindowTextW(row.display, UiText(L"Not set", L"未设置"));
+                    UpdateKey(row);
                     ShowWindow(row.display, SW_SHOW);
                 }
             }

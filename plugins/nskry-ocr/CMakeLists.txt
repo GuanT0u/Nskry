@@ -37,7 +37,7 @@ endif()
 target_compile_definitions(nskry_ocr PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX WINRT_LEAN_AND_MEAN NSKRY_PLUGIN_EXPORTS
     NSKRY_OCR_MODEL_ENGINE=$<BOOL:${NSKRY_OCR_MODEL_ENGINE}>)
 target_include_directories(nskry_ocr PRIVATE ${CMAKE_SOURCE_DIR}/sdk)
-target_link_libraries(nskry_ocr PRIVATE nskry_ocr_layout gdi32 user32 ole32 windowsapp msimg32 comdlg32 comctl32 windowscodecs)
+target_link_libraries(nskry_ocr PRIVATE gdiplus dwmapi nskry_ocr_layout gdi32 user32 ole32 windowsapp msimg32 comdlg32 comctl32 windowscodecs)
 set_target_properties(nskry_ocr PROPERTIES OUTPUT_NAME "nskry-ocr" RUNTIME_OUTPUT_DIRECTORY "${NSKRY_OCR_STAGE}")
 if(BUILD_TESTING)
     add_executable(NskryOcrLayoutTests "${CMAKE_SOURCE_DIR}/tests/ocr_layout_tests.cpp")

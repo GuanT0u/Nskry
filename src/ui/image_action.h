@@ -5,6 +5,8 @@
 #include <string>
 #include <vector>
 #include <windows.h>
+#include "nskry_plugin.h"
+#include "core/plugin_actions.h"
 
 namespace nskry {
 
@@ -15,6 +17,8 @@ struct ImageAction {
     std::wstring id;
     std::wstring label;
     std::function<void(HBITMAP, int, int, RECT, HWND)> invoke;
+    std::function<bool(NskryHostContext&)> preview;
+    PluginToolbarIcon icon;
 };
 
 using ImageActions = std::vector<ImageAction>;
@@ -23,6 +27,6 @@ using ImageEditorCallback = std::function<void(HBITMAP, int, int)>;
 
 // Host-owned surface: one action runs directly, several use a bounded menu.
 // No publisher id or translated display name is privileged.
-std::optional<size_t> ChooseImageAction(HWND owner, const ImageActions& actions);
+std::optional<size_t> ChooseImageAction(HWND owner, const ImageActions& actions, RECT screenAnchor = {});
 
 } // namespace nskry

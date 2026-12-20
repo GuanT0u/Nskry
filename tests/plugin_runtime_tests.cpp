@@ -114,6 +114,18 @@ int wmain(int argc, wchar_t** argv) {
     if (!runtime.IsLoaded(manifest.id) || graphicsCalls != previousGraphicsCalls + 1 ||
         !runtime.ExecutePlugin(manifest.id, context) || !graphicsMatch()) return 36;
     runtime.Shutdown();
+    const auto skipGraphics = reinterpret_cast<void (NSKRY_CALL*)()>(GetProcAddress(probe, "nskry_test_skip_graphics"));
+    if (!skipGraphics) return 37;
+    skipGraphics();
+    const auto beforeCpuOnly = graphicsCalls;
+    runtime.SetGraphicsProvider([&](NskryHostContext &) {
+        ++graphicsCalls;
+        throw std::runtime_error("No GPU available");
+    });
+    runtime.Initialize(registry, context);
+    if (!runtime.IsLoaded(manifest.id) || !runtime.ExecutePlugin(manifest.id, context) ||
+        graphicsCalls != beforeCpuOnly || graphicsMatch()) return 38;
+    runtime.Shutdown();
     FreeLibrary(probeGuard.value); probeGuard.value = nullptr;
     if (GetModuleHandleW(dll.filename().c_str())) return 17;
     std::cout << "Lazy loading, disabled-loaded rejection and re-enable passed.\n";

@@ -41,35 +41,12 @@ struct AnnotationToolbarItem {
     }
 };
 
-inline std::vector<AnnotationToolbarItem> BuildAnnotationToolbarItems(const AnnotationEngine& engine,
-                                                                       bool pinDecision, size_t& mainCount) {
+inline void AppendAnnotationOptions(const AnnotationEngine& engine, std::vector<AnnotationToolbarItem>& items) {
     using Action = AnnotationAction;
-    std::vector<AnnotationToolbarItem> items{
-        {{}, ToolType::None,    Action::ToggleShapes, UiText(L"Shapes", L"形状")},
-        {{}, ToolType::Arrow,   Action::SelectTool, UiText(L"Arrow", L"箭头")},
-        {{}, ToolType::Pen,     Action::SelectTool, UiText(L"Pen", L"画笔")},
-        {{}, ToolType::Mosaic,  Action::SelectTool, UiText(L"Mosaic", L"马赛克")},
-        {{}, ToolType::Text,    Action::SelectTool, UiText(L"Text", L"文本")},
-        {},
-        {{}, ToolType::None,    Action::Undo, UiText(L"Undo", L"撤销")},
-        {{}, ToolType::None,    Action::Redo, UiText(L"Redo", L"重做")},
-        {},
-        {{}, ToolType::None,    Action::Done, pinDecision ? UiText(L"Pin", L"固定") : UiText(L"Done", L"完成")},
-        {{}, ToolType::None,    Action::Cancel, UiText(L"Cancel", L"取消")},
-    };
-    if (pinDecision) {
-        items.push_back({{}, ToolType::None, Action::Copy, UiText(L"Copy", L"复制")});
-        items.push_back({{}, ToolType::None, Action::Save, UiText(L"Save", L"保存")});
-    }
-    for (auto& item : items)
-        item.selected = item.action == Action::ToggleShapes ? IsShapeTool(engine.GetTool())
-            : item.action == Action::SelectTool && engine.GetTool() == item.tool;
-
-    mainCount = items.size();
-    if (engine.GetTool() == ToolType::None) return items;
+    if (engine.GetTool() == ToolType::None) return;
     if (engine.GetTool() == ToolType::Mosaic) {
         items.push_back({{}, ToolType::None, Action::MosaicStrength, UiText(L"Mosaic strength", L"马赛克强度")});
-        return items;
+        return;
     }
 
     if (IsShapeTool(engine.GetTool())) {
@@ -89,6 +66,35 @@ inline std::vector<AnnotationToolbarItem> BuildAnnotationToolbarItems(const Anno
         item.selected = engine.GetColor() == color;
         items.push_back(item);
     }
+}
+
+inline std::vector<AnnotationToolbarItem> BuildAnnotationToolbarItems(const AnnotationEngine& engine,
+                                                                       bool pinDecision, size_t& mainCount) {
+    using Action = AnnotationAction;
+    std::vector<AnnotationToolbarItem> items{
+        {{}, ToolType::None,    Action::ToggleShapes, UiText(L"Shapes", L"形状")},
+        {{}, ToolType::Arrow,   Action::SelectTool, UiText(L"Arrow", L"箭头")},
+        {{}, ToolType::Pen,     Action::SelectTool, UiText(L"Pen", L"画笔")},
+        {{}, ToolType::Mosaic,  Action::SelectTool, UiText(L"Mosaic", L"马赛克")},
+        {{}, ToolType::Number,  Action::SelectTool, UiText(L"Number", L"序号")},
+        {{}, ToolType::Text,    Action::SelectTool, UiText(L"Text", L"文本")},
+        {},
+        {{}, ToolType::None,    Action::Undo, UiText(L"Undo", L"撤销")},
+        {{}, ToolType::None,    Action::Redo, UiText(L"Redo", L"重做")},
+        {},
+        {{}, ToolType::None,    Action::Done, pinDecision ? UiText(L"Pin", L"固定") : UiText(L"Done", L"完成")},
+        {{}, ToolType::None,    Action::Cancel, UiText(L"Cancel", L"取消")},
+    };
+    if (pinDecision) {
+        items.push_back({{}, ToolType::None, Action::Copy, UiText(L"Copy", L"复制")});
+        items.push_back({{}, ToolType::None, Action::Save, UiText(L"Save", L"保存")});
+    }
+    for (auto& item : items)
+        item.selected = item.action == Action::ToggleShapes ? IsShapeTool(engine.GetTool())
+            : item.action == Action::SelectTool && engine.GetTool() == item.tool;
+
+    mainCount = items.size();
+    AppendAnnotationOptions(engine, items);
     return items;
 }
 

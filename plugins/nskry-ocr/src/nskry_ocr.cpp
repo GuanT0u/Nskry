@@ -1,3 +1,4 @@
+#include <deque>
 #include "../../common/native_ui.h"
 #include "nskry_plugin.h"
 #include "nskry_input.h"
@@ -93,7 +94,15 @@ OcrEngineKind PreferredEngine() {
 
 enum class OcrFailure { Unknown, LanguageMissing, ImagePreparation, ModelsUnavailable };
 
+struct HostedOcr {
+    uint64_t token{};
+    int32_t (*current)(uint64_t){};
+    int32_t (*complete)(uint64_t, const NskryOcrLayoutV1*){};
+    void (*notify)(const wchar_t*, int){};
+};
+
 struct OcrJobResult {
+    HostedOcr host;
     HBITMAP bitmap{};
     uint64_t generation{};
     int width{};
@@ -116,6 +125,7 @@ struct OcrJobResult {
 
 NskryAcquireOcrV1 acquireOcr{};
 struct OcrRequest {
+    HostedOcr host;
     std::shared_ptr<nskry::ocr_client::Lease> provider;
     HBITMAP bitmap{};
     int width{};
@@ -133,7 +143,7 @@ struct OcrRequest {
 NskryPluginInfo kInfo{ sizeof(NskryPluginInfo), NSKRY_PLUGIN_API_VERSION,
     L"Text recognition", L"nskry-ocr", L"0.7.0", L"Nscry Team",
     L"On-demand offline text recognition", nullptr,
-    NSKRY_CAP_TOOLBAR_ACTION | NSKRY_CAP_POST_CAPTURE, {} };
+    NSKRY_CAP_TOOLBAR_ACTION | NSKRY_CAP_POST_CAPTURE | NSKRY_CAP_NO_HOST_D3D, {} };
 
 HWND s_dispatchWindow{};
 std::atomic_bool s_running{};
@@ -141,9 +151,17 @@ std::atomic_uint64_t s_generation{};
 std::mutex s_workerMutex;
 std::thread s_worker;
 std::unique_ptr<OcrRequest> s_queuedRequest;
+std::deque<std::unique_ptr<OcrRequest>> s_hostedRequests;
+std::atomic_bool s_stopping{};
+
+bool RequestCurrent(const OcrJobResult& result) {
+    return !s_stopping.load() && (result.host.complete
+        ? result.host.current(result.host.token) != 0
+        : result.generation == s_generation.load());
+}
 std::mutex s_pendingMutex;
 std::vector<std::unique_ptr<OcrJobResult>> s_pendingResults;
-struct ProgressInfo { uint64_t generation{}; RECT anchor{}; OcrEngineKind engine{OcrEngineKind::Fast}; };
+struct ProgressInfo { uint64_t generation{}; RECT anchor{}; OcrEngineKind engine{OcrEngineKind::Fast}; bool hosted{}; };
 ProgressInfo s_progressInfo;
 HWND s_progressWindow{}; // UI-thread-owned; background work posts to dispatch.
 
@@ -190,6 +208,7 @@ void ProcessRequests(std::unique_ptr<OcrRequest> request) {
         std::unique_ptr<OcrJobResult> result;
         try {
             result = std::make_unique<OcrJobResult>();
+            result->host = request->host;
             result->bitmap = std::exchange(request->bitmap, nullptr);
             result->width = request->width;
             result->height = request->height;
@@ -208,7 +227,7 @@ void ProcessRequests(std::unique_ptr<OcrRequest> request) {
             wchar_t error[256]{};
             NskryOcrRequestV1 input{sizeof(input), 1, result->bitmap, request->engine == OcrEngineKind::Fast,
                 result.get(),
-                [](void *ctx) -> int32_t { return static_cast<OcrJobResult*>(ctx)->generation != s_generation.load(); },
+                [](void *ctx) -> int32_t { return !RequestCurrent(*static_cast<OcrJobResult*>(ctx)); },
                 [](void *ctx, const NskryOcrLayoutV1 *out) -> int32_t {
                     if (!nskry::ocr_client::Valid(out)) return 0;
                     auto &r = *static_cast<OcrJobResult*>(ctx);
@@ -221,7 +240,8 @@ void ProcessRequests(std::unique_ptr<OcrRequest> request) {
                     }
                     return 1;
                 }, error, 256, request->generation};
-            const auto status = request->provider ? request->provider->api.recognize(&input) : NSKRY_OCR_UNAVAILABLE;
+            const auto status = request->provider && RequestCurrent(*result)
+                ? request->provider->api.recognize(&input) : NSKRY_OCR_UNAVAILABLE;
             if (status != NSKRY_OCR_OK) {
                 result->text.clear();
                 result->words.clear();
@@ -235,9 +255,12 @@ void ProcessRequests(std::unique_ptr<OcrRequest> request) {
         {
             std::lock_guard lock(s_workerMutex);
             if (s_queuedRequest) request = std::move(s_queuedRequest);
-            else s_running = false;
+            else if (!s_hostedRequests.empty()) {
+                request = std::move(s_hostedRequests.front());
+                s_hostedRequests.pop_front();
+            } else s_running = false;
         }
-        if (result && result->generation == s_generation.load()) {
+        if (result && RequestCurrent(*result)) {
             std::lock_guard pending(s_pendingMutex);
             s_pendingResults.push_back(std::move(result));
             if (!::PostMessageW(s_dispatchWindow, kResultMessage, 0, 0)) s_pendingResults.pop_back();
@@ -256,14 +279,13 @@ LRESULT CALLBACK ProgressProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
         ::SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(create->lpCreateParams));
     }
     if (message == WM_CREATE) {
-        HWND label = ::CreateWindowExW(0, L"STATIC", nskry::plugin_ui::Text(L"Recognizing text…", L"正在识别文字…"), WS_CHILD | WS_VISIBLE | SS_CENTER,
+        ::CreateWindowExW(0, L"STATIC", nskry::plugin_ui::Text(L"Recognizing text…", L"正在识别文字…"), WS_CHILD | WS_VISIBLE | SS_CENTER,
             12, 12, 300, 24, hwnd, nullptr, nullptr, nullptr);
         HWND button = ::CreateWindowExW(0, L"BUTTON", nskry::plugin_ui::Text(L"Cancel", L"取消"), WS_CHILD | WS_VISIBLE | WS_TABSTOP,
             122, 46, 80, 28, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kCancelOcrId)), nullptr, nullptr);
-        for (HWND child : {label, button}) if (child)
-            ::SendMessageW(child, WM_SETFONT, reinterpret_cast<WPARAM>(::GetStockObject(DEFAULT_GUI_FONT)), TRUE);
+        nskry::plugin_ui::UseMessageFont(hwnd);
         if(button)::SetWindowSubclass(button,OcrInputRelay,1,DWORD_PTR(hwnd));
-        nskry::desktop_style::StyleButtons(hwnd, nskry::plugin_ui::preferences.theme);
+        nskry::native_controls::StyleWindow(hwnd, nskry::plugin_ui::preferences.theme);
         return 0;
     }
     if (message == WM_ERASEBKGND)
@@ -308,21 +330,32 @@ void ShowProgress(const ProgressInfo& info) {
 }
 
 bool QueueOcr(std::unique_ptr<OcrRequest> request) {
+    if (!request || !request->bitmap || s_stopping.load()) return false;
     request->provider = nskry::ocr_client::Acquire(acquireOcr);
-    if (!request || !request->bitmap) return false;
+    const bool hosted = request->host.complete != nullptr;
     {
         std::lock_guard lock(s_workerMutex);
-        request->generation = ++s_generation;
-        s_progressInfo = {request->generation, request->anchor, request->engine};
-        if (s_running) s_queuedRequest = std::move(request);
-        else {
+        if (!hosted) {
+            request->generation = ++s_generation;
+            s_progressInfo = {request->generation, request->anchor, request->engine, false};
+        }
+        if (s_running) {
+            if (hosted) {
+                std::erase_if(s_hostedRequests, [](const auto& queued) {
+                    return !queued->host.current(queued->host.token);
+                });
+                if (s_hostedRequests.size() >= 8) return false;
+                try { s_hostedRequests.push_back(std::move(request)); }
+                catch (...) { return false; }
+            } else s_queuedRequest = std::move(request);
+        } else {
             if (s_worker.joinable()) s_worker.join();
             s_running = true;
             try { s_worker = std::thread(ProcessRequests, std::move(request)); }
             catch (...) { s_running = false; return false; }
         }
     }
-    ::PostMessageW(s_dispatchWindow, kProgressMessage, 0, 0);
+    if (!hosted) ::PostMessageW(s_dispatchWindow, kProgressMessage, 0, 0);
     return true;
 }
 
@@ -489,7 +522,7 @@ private:
         for(HWND child:{m_zoomOutButton,m_zoomInButton,m_highlightButton,m_editButton,m_copyButton,m_saveButton,m_rotateButton,m_engineButton,m_translateButton,m_copyTextButton})
             if(child)::SetWindowSubclass(child,OcrInputRelay,1,DWORD_PTR(m_hwnd));
         if(m_textEdit)::SetWindowSubclass(m_textEdit,OcrInputRelay,2,DWORD_PTR(m_hwnd));
-        nskry::desktop_style::StyleButtons(m_hwnd, nskry::plugin_ui::preferences.theme, kCopyAllId);
+        nskry::native_controls::StyleWindow(m_hwnd, nskry::plugin_ui::preferences.theme, kCopyAllId);
         nskry::plugin_ui::AttachTabNavigation(m_hwnd);
         LayoutControls();
         UpdateTranslationButton();
@@ -978,7 +1011,7 @@ LRESULT CALLBACK DispatchProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
     if (message == kProgressMessage) {
         ProgressInfo info;
         { std::lock_guard lock(s_workerMutex); info = s_progressInfo; }
-        if (info.generation == s_generation.load() && s_running.load()) ShowProgress(info);
+        if (!info.hosted && info.generation == s_generation.load() && s_running.load()) ShowProgress(info);
         return 0;
     }
     if (message == kResultMessage) {
@@ -993,9 +1026,24 @@ LRESULT CALLBACK DispatchProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
             std::lock_guard lock(s_workerMutex);
             if (!s_running && s_worker.joinable()) s_worker.join();
         }
-        if (result && result->generation == s_generation.load()) {
-            CloseProgress();
-            ShowResult(std::move(result));
+        if (result && RequestCurrent(*result)) {
+            const auto host = result->host;
+            if (!host.complete) CloseProgress();
+            if (!host.complete) ShowResult(std::move(result));
+            else if (host.current(host.token)) {
+                std::vector<NskryOcrWordV1> words;
+                words.reserve(result->words.size());
+                for (size_t index = 0; index < result->words.size(); ++index) {
+                    const auto& word = result->words[index];
+                    const auto [start, end] = result->wordRanges[index];
+                    words.push_back({word.rect, start, end - start, static_cast<uint32_t>(word.line), word.joinPrevious ? 1u : 0u});
+                }
+                const NskryOcrLayoutV1 layout{result->text.c_str(), static_cast<uint32_t>(result->text.size()),
+                    result->lineHighlights.data(), static_cast<uint32_t>(result->lineHighlights.size()),
+                    words.data(), static_cast<uint32_t>(words.size())};
+                host.complete(host.token, result->error.empty() && !words.empty() ? &layout : nullptr);
+                if (host.notify && !result->error.empty()) host.notify(result->error.c_str(), 3500);
+            }
         }
         return 0;
     }
@@ -1032,6 +1080,7 @@ extern "C" NSKRY_API int32_t NSKRY_CALL nskry_plugin_connect_text_translation_v1
 }
 
 extern "C" NSKRY_API int32_t NSKRY_CALL nskry_plugin_init(const NskryHostContext* context) {
+    s_stopping = false;
     return context && context->structSize >= NSKRY_HOST_CONTEXT_API2_BASE_SIZE &&
         context->apiVersion == NSKRY_PLUGIN_API_VERSION && CreateDispatchWindow() ? 1 : 0;
 }
@@ -1061,14 +1110,31 @@ extern "C" NSKRY_API void NSKRY_CALL nskry_plugin_execute(const NskryHostContext
     if (context->showNotification) context->showNotification(nskry::plugin_ui::Text(L"Recognizing text…", L"正在识别文字…"), 2200);
 }
 
+extern "C" NSKRY_API int32_t NSKRY_CALL nskry_plugin_preview_image_v1(const NskryHostContext* context) {
+    if (!context || context->structSize < NSKRY_HOST_CONTEXT_TEXT_PREVIEW_SIZE || !context->isSelectionPreviewCurrent ||
+        !context->completeImageTextPreview || !s_dispatchWindow) return 0;
+    int width{}, height{};
+    if (!GetBitmapSize(context->capturedBitmap, width, height)) return 0;
+    auto request = std::make_unique<OcrRequest>();
+    request->host = {context->selectionPreviewToken, context->isSelectionPreviewCurrent,
+                     context->completeImageTextPreview, context->showNotification};
+    request->bitmap = CopyBitmap(context->capturedBitmap);
+    request->width = width;
+    request->height = height;
+    request->anchor = context->capturedRegion;
+    return request->bitmap && QueueOcr(std::move(request)) ? 1 : 0;
+}
+
 extern "C" NSKRY_API void NSKRY_CALL nskry_plugin_shutdown() {
     s_translationService = {};
     CloseProgress();
     std::thread worker;
     {
         std::lock_guard lock(s_workerMutex);
+        s_stopping = true;
         ++s_generation;
         s_queuedRequest.reset();
+        s_hostedRequests.clear();
         worker = std::move(s_worker);
     }
     if (worker.joinable()) worker.join();

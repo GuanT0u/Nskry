@@ -52,6 +52,8 @@ english.CustomInstall=Custom installation
 chinesesimplified.CustomInstall=自定义安装
 english.CoreName=Nscry Core
 chinesesimplified.CoreName=Nscry 核心
+english.QrName=Official plugin: QR Code
+chinesesimplified.QrName=官方插件：二维码
 english.ScrollName=Official plugin: Long Screenshot
 chinesesimplified.ScrollName=官方插件：长截图
 english.OcrName=Official plugin: Text recognition
@@ -90,6 +92,9 @@ Name: "winui_preview"; Description: "{cm:InstallSettingsPreview}"; Flags: disabl
 #ifexist "bundled\nskry-scroll.nskryplugin"
 Name: "plugin_scroll"; Description: "{cm:ScrollName}"; Types: full
 #endif
+#ifexist "bundled\nskry-qr.nskryplugin"
+Name: "plugin_qr"; Description: "{cm:QrName}"; Types: full
+#endif
 #ifexist "bundled\nskry-ocr.nskryplugin"
 Name: "plugin_ocr"; Description: "{cm:OcrName}"; Types: full
 #endif
@@ -115,6 +120,9 @@ Source: "..\docs\plugins\third_party_policy.md"; DestDir: "{app}\docs"; Flags: i
 ; A component is shown only when its package exists at installer compile time.
 #ifexist "bundled\nskry-scroll.nskryplugin"
 Source: "bundled\nskry-scroll.nskryplugin"; DestDir: "{app}\bundled"; Components: plugin_scroll; Flags: ignoreversion skipifsourcedoesntexist
+#endif
+#ifexist "bundled\nskry-qr.nskryplugin"
+Source: "bundled\nskry-qr.nskryplugin"; DestDir: "{app}\bundled"; Components: plugin_qr; Flags: ignoreversion skipifsourcedoesntexist
 #endif
 #ifexist "bundled\nskry-ocr.nskryplugin"
 Source: "bundled\nskry-ocr-provider.nskryplugin"; DestDir: "{app}\bundled"; Components: plugin_ocr; Flags: ignoreversion
@@ -230,6 +238,9 @@ begin
     Exit;
 #ifexist "bundled\nskry-scroll.nskryplugin"
   InstallBundledPlugin('plugin_scroll', 'nskry-scroll.nskryplugin', CustomMessage('ScrollName'));
+#endif
+#ifexist "bundled\nskry-qr.nskryplugin"
+  InstallBundledPlugin('plugin_qr', 'nskry-qr.nskryplugin', CustomMessage('QrName'));
 #endif
 #ifexist "bundled\nskry-ocr.nskryplugin"
   InstallBundledPlugin('plugin_ocr', 'nskry-ocr.nskryplugin', CustomMessage('OcrName'));

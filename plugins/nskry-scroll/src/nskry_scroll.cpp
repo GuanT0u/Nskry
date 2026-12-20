@@ -1,8 +1,12 @@
 #include "../../common/native_ui.h"
 #include <shellscalingapi.h>
+#include <dwmapi.h>
+#include "nskry_toolbar_icons.h"
+#include "nskry_toolbar_hint.h"
 #include "nskry_plugin.h"
 #include "scroll_composite.h"
 #include "scroll_local_match.h"
+#include "scroll_sampler.h"
 #include "scroll_input.h"
 #include "scroll_preferences.h"
 #include "scroll_settings_ids.h"
@@ -26,14 +30,15 @@ constexpr UINT kAutoScrollIntervalMs = 450;
 constexpr int kAutoWheelDelta = WHEEL_DELTA / 2;
 constexpr int kAutoButton = 101, kCopyButton = 102, kEditButton = 103, kCancelButton = 104;
 constexpr UINT kFocusSource = WM_APP + 1;
-constexpr int kStartButton = 105, kAutoLeftButton = 106, kVirtualCursorButton = 107, kDirection = 108;
+constexpr int kHorizontal = 109, kSaveButton = 110, kAutoLeftButton = 106, kVirtualCursorButton = 107, kDirection = 108;
 using namespace nskry::scroll;
 constexpr size_t kMaxStitchedBytes = 192ull * 1024 * 1024;
 constexpr size_t kMaxWorkingBytes = 512ull * 1024 * 1024;
 
 NskryPluginInfo kInfo{ sizeof(NskryPluginInfo), NSKRY_PLUGIN_API_VERSION,
     L"Long Screenshot", L"nskry-scroll", L"0.6.2", L"Nscry Team",
-    L"Vertical and horizontal scrolling capture with live preview", nullptr, NSKRY_CAP_TOOLBAR_ACTION, {} };
+    L"Vertical and horizontal scrolling capture with live preview", nullptr,
+    NSKRY_CAP_TOOLBAR_ACTION | NSKRY_CAP_NO_HOST_D3D, {} };
 
 HINSTANCE ModuleHandle() noexcept {
     HMODULE module = nullptr;
@@ -43,35 +48,7 @@ HINSTANCE ModuleHandle() noexcept {
 }
 
 bool ReadBitmap(HBITMAP bitmap, Frame& frame) {
-    BITMAP info{};
-    if (!bitmap || !::GetObjectW(bitmap, sizeof(info), &info) || info.bmWidth <= 0 || info.bmHeight <= 0) return false;
-    size_t count = 0;
-    if (!PixelCount(info.bmWidth, info.bmHeight, count)) return false;
-    Frame result; result.width = info.bmWidth; result.height = info.bmHeight; result.pixels.resize(count);
-    BITMAPINFO bmi{}; bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER); bmi.bmiHeader.biWidth = result.width;
-    bmi.bmiHeader.biHeight = -result.height; bmi.bmiHeader.biPlanes = 1; bmi.bmiHeader.biBitCount = 32; bmi.bmiHeader.biCompression = BI_RGB;
-    HDC dc = ::GetDC(nullptr); if (!dc) return false;
-    const int rows = ::GetDIBits(dc, bitmap, 0, result.height, result.pixels.data(), &bmi, DIB_RGB_COLORS); ::ReleaseDC(nullptr, dc);
-    if (rows != result.height) return false;
-    frame = std::move(result); return true;
-}
-
-bool CaptureScreenRegion(const RECT& region, Frame& frame) {
-    const int width = region.right - region.left, height = region.bottom - region.top;
-    size_t count = 0; if (width < 32 || height < 32 || !PixelCount(width, height, count)) return false;
-    HDC screen = ::GetDC(nullptr); if (!screen) return false;
-    HDC memory = ::CreateCompatibleDC(screen); if (!memory) { ::ReleaseDC(nullptr, screen); return false; }
-    HBITMAP bitmap = ::CreateCompatibleBitmap(screen, width, height);
-    if (!bitmap) { ::DeleteDC(memory); ::ReleaseDC(nullptr, screen); return false; }
-    HGDIOBJ old = ::SelectObject(memory, bitmap);
-    if (!old || old == HGDI_ERROR) { ::DeleteObject(bitmap); ::DeleteDC(memory); ::ReleaseDC(nullptr, screen); return false; }
-    const bool copied = ::BitBlt(memory, 0, 0, width, height, screen, region.left, region.top, SRCCOPY | CAPTUREBLT) != FALSE;
-    ::SelectObject(memory, old); ::DeleteDC(memory); ::ReleaseDC(nullptr, screen);
-    bool read = false;
-    try { read = copied && ReadBitmap(bitmap, frame); }
-    catch (...) { ::DeleteObject(bitmap); throw; }
-    ::DeleteObject(bitmap);
-    return read;
+    return ReadBitmapInto(bitmap, frame);
 }
 
 HBITMAP MakeBitmap(const Frame& frame, ScrollAxis axis) {
@@ -91,6 +68,15 @@ HBITMAP MakeBitmap(const Frame& frame, ScrollAxis axis) {
     return bitmap;
 }
 
+void StyleAxis(HWND vertical, HWND horizontal, ScrollAxis axis, NskryUiTheme theme) {
+    using namespace nskry::desktop_style;
+    for (auto button : {vertical, horizontal}) {
+        const bool active = (button == horizontal) == (axis == ScrollAxis::Horizontal);
+        ::SendMessageW(button, BM_SETCHECK, active ? BST_CHECKED : BST_UNCHECKED, 0);
+        StyleButton(button, theme, active ? ButtonRole::Primary : ButtonRole::Neutral);
+    }
+}
+
 class ScrollCaptureUi {
     struct CaptureContext {
         RECT capturedRegion;
@@ -98,18 +84,20 @@ class ScrollCaptureUi {
         HWND sourceHwnd;
         decltype(NskryHostContext::copyBitmapToClipboard) copyBitmapToClipboard;
         decltype(NskryHostContext::openBitmapEditor) openBitmapEditor;
+        decltype(NskryHostContext::saveBitmapToFile) saveBitmapToFile;
     };
 public:
     ScrollCaptureUi(const NskryHostContext& context, Frame first, bool chinese, NskryUiTheme theme)
         : m_context{context.capturedRegion, context.mainHwnd, context.sourceHwnd,
-                    context.copyBitmapToClipboard, context.openBitmapEditor},
+                    context.copyBitmapToClipboard, context.openBitmapEditor,
+                    context.structSize >= offsetof(NskryHostContext, saveBitmapToFile) + sizeof(context.saveBitmapToFile)
+                        ? context.saveBitmapToFile : nullptr},
           m_input(context.capturedRegion), m_stitched(std::move(first)), m_chinese(chinese), m_theme(theme) {}
     ~ScrollCaptureUi() { Cleanup(); }
 
     bool Run() {
         if (!RegisterClasses() || !CreateOverlay() || !CreatePanel())
             return false;
-        BeginCapture(false);
         MSG message{};
         while (!m_finished) {
             const BOOL status = ::GetMessageW(&message, nullptr, 0, 0);
@@ -183,8 +171,8 @@ private:
             dpi = 96;
         const auto dip = [dpi](int n) { return ::MulDiv(n, dpi, 96); };
         const int margin = dip(12);
-        const int width = (std::min)(dip(420), static_cast<int>(work.right - work.left) - 2 * margin);
-        const int height = (std::min)(dip(510), static_cast<int>(work.bottom - work.top) - 2 * margin);
+        const int width = (std::min)(dip(292), static_cast<int>(work.right - work.left) - 2 * margin);
+        const int height = (std::min)(dip(528), static_cast<int>(work.bottom - work.top) - 2 * margin);
         if (width < dip(238) || height < dip(232))
             return false;
         int x = region.right + margin;
@@ -192,11 +180,13 @@ private:
         if (x + width > work.right - margin)
             x = left >= work.left + margin ? left : work.right - margin - width;
         const int y = std::clamp<int>(region.top, work.top + margin, work.bottom - margin - height);
-        const std::wstring title = std::wstring(Text(L"Scrolling capture", L"长截图")) + L" " + kInfo.version;
-        m_panel = ::CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST, L"NskryScrollPanel", title.c_str(),
-            WS_POPUP | WS_CAPTION | WS_SYSMENU, x, y, width, height, m_context.mainHwnd, nullptr, ModuleHandle(), this);
+        m_panel = ::CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST, L"NskryScrollPanel",
+            Text(L"Scrolling capture", L"长截图"), WS_POPUP | WS_CLIPCHILDREN,
+            x, y, width, height, m_context.mainHwnd, nullptr, ModuleHandle(), this);
         if (!m_panel)
             return false;
+        const DWM_WINDOW_CORNER_PREFERENCE corners = DWMWCP_ROUND;
+        ::DwmSetWindowAttribute(m_panel, DWMWA_WINDOW_CORNER_PREFERENCE, &corners, sizeof(corners));
         m_panelExcludedFromCapture = ::SetWindowDisplayAffinity(m_panel, WDA_EXCLUDEFROMCAPTURE) != FALSE;
 
         const auto control = [&](const wchar_t* type, const wchar_t* label, DWORD style, int id) {
@@ -206,40 +196,40 @@ private:
         const auto button = [&](int id, const wchar_t* label, DWORD style = 0) {
             return control(L"BUTTON", label, WS_TABSTOP | BS_MULTILINE | style, id);
         };
-        m_directionLabel = control(L"STATIC", Text(L"Direction", L"方向"), SS_CENTERIMAGE, 0);
-        m_direction = control(L"COMBOBOX", nullptr, WS_TABSTOP | CBS_DROPDOWNLIST, kDirection);
-        m_start = button(kStartButton, Text(L"Start", L"开始"), BS_DEFPUSHBUTTON);
-        m_autoLeft = button(kAutoLeftButton, Text(L"Auto scroll left", L"自动向左"), WS_DISABLED);
-        m_autoButton = button(kAutoButton, Text(L"Auto scroll down", L"自动向下"), WS_DISABLED);
-        m_copy = button(kCopyButton, Text(L"Copy", L"复制"), WS_DISABLED);
-        m_edit = button(kEditButton, Text(L"Edit", L"编辑"), WS_DISABLED);
-        m_close = button(kCancelButton, Text(L"Cancel", L"取消"));
-        m_virtualCursorButton = button(kVirtualCursorButton, Text(L"Virtual cursor", L"虚拟光标"), BS_AUTOCHECKBOX);
-        m_status = control(L"STATIC", Text(L"Choose a direction, then start.", L"选择方向后开始。"),
-                           SS_LEFT | SS_NOPREFIX, 0);
-        if (!m_directionLabel || !m_direction || !m_start || !m_autoLeft || !m_autoButton ||
-            !m_copy || !m_edit || !m_close || !m_virtualCursorButton || !m_status || !LayoutPanel(dpi))
+        constexpr DWORD option = BS_AUTORADIOBUTTON | BS_PUSHLIKE;
+        m_direction = button(kDirection, Text(L"Vertical", L"竖向"), option | WS_GROUP);
+        m_horizontal = button(kHorizontal, Text(L"Horizontal", L"横向"), option);
+        m_virtualCursorButton = button(kVirtualCursorButton, Text(L"Virtual cursor", L"虚拟光标"), BS_AUTOCHECKBOX | WS_GROUP);
+        m_status = control(L"STATIC", L"", SS_LEFT | SS_NOPREFIX, 0);
+        const auto action = [&](int id, const wchar_t* label) {
+            auto child = button(id, label, BS_OWNERDRAW);
+            if (child) m_hints.Add(m_panel, child, {}, label, true);
+            return child;
+        };
+        m_autoLeft = action(kAutoLeftButton, Text(L"Auto scroll left", L"自动向左"));
+        m_autoButton = action(kAutoButton, Text(L"Auto scroll down", L"自动向下"));
+        m_edit = action(kEditButton, Text(L"Edit", L"编辑"));
+        m_close = action(kCancelButton, Text(L"Cancel", L"取消"));
+        m_save = action(kSaveButton, Text(L"Save", L"保存"));
+        m_copy = action(kCopyButton, Text(L"Copy", L"复制"));
+        if (!m_horizontal || !m_direction || !m_save || !m_autoLeft || !m_autoButton ||
+            !m_copy || !m_edit || !m_close || !m_virtualCursorButton || !m_status)
             return false;
-        nskry::desktop_style::StyleButtons(m_panel, m_theme, kCopyButton);
+        nskry::native_controls::StyleWindow(m_panel, m_theme);
+        if (!m_context.saveBitmapToFile) ::ShowWindow(m_save, SW_HIDE);
         const auto preferences = LoadScrollPreferences();
-        int preferredItem = 0;
-        for (const auto axis : {ScrollAxis::Vertical, ScrollAxis::Horizontal}) {
-            if (!SupportsAxis(m_stitched.width, m_stitched.height, axis))
-                continue;
-            const auto item = ::SendMessageW(m_direction, CB_ADDSTRING, 0,
-                reinterpret_cast<LPARAM>(axis == ScrollAxis::Vertical ? Text(L"Vertical", L"竖向") : Text(L"Horizontal", L"横向")));
-            if (item < 0 || ::SendMessageW(m_direction, CB_SETITEMDATA, item, static_cast<LPARAM>(axis)) == CB_ERR)
-                return false;
-            if (axis == preferences.axis) preferredItem = static_cast<int>(item);
-        }
-        ::SendMessageW(m_direction, CB_SETCURSEL, preferredItem, 0);
+        const bool vertical = SupportsAxis(m_stitched.width, m_stitched.height, ScrollAxis::Vertical);
+        const bool horizontal = SupportsAxis(m_stitched.width, m_stitched.height, ScrollAxis::Horizontal) &&
+            m_stitched.pixels.size() <= kMaxWorkingBytes / (5 * sizeof(unsigned int));
+        if (!vertical && !horizontal) return false;
+        ::EnableWindow(m_direction, vertical);
+        ::EnableWindow(m_horizontal, horizontal);
         ::SendMessageW(m_virtualCursorButton, BM_SETCHECK, preferences.virtualCursor ? BST_CHECKED : BST_UNCHECKED, 0);
-        ::ShowWindow(m_start, SW_HIDE);
-        ::ShowWindow(m_autoLeft, SW_HIDE);
-        ::ShowWindow(m_autoButton, SW_HIDE);
+        const auto axis = !vertical ? ScrollAxis::Horizontal : !horizontal ? ScrollAxis::Vertical : preferences.axis;
+        if (!BeginCapture(axis)) return false;
         ::ShowWindow(m_panel, SW_SHOW);
-        ::SetFocus(m_direction);
-        SetVirtualCursor();
+        ::SendMessageW(m_panel, WM_CHANGEUISTATE, MAKEWPARAM(UIS_INITIALIZE, 0), 0);
+        ::SetFocus(Horizontal() ? m_horizontal : m_direction);
         ::UpdateWindow(m_panel);
         return true;
     }
@@ -266,33 +256,30 @@ private:
         ::GetClientRect(m_panel, &client);
         const int content = client.right - 2 * margin;
         const int footer = client.bottom - margin - row;
-        const int autoRow = footer - gap - row;
         const int statusY = margin + row + gap;
-        const int cursorRow = line + dip(4);
-        const int previewY = statusY + cursorRow + 2 * line + gap;
-        const RECT preview{margin, previewY, client.right - margin, autoRow - gap};
+        const RECT preview{margin, statusY + 2 * line + gap, client.right - margin, footer - gap};
         if (preview.bottom <= preview.top || content <= 4 * gap) {
             if (font != ::GetStockObject(DEFAULT_GUI_FONT)) ::DeleteObject(font);
             return false;
         }
-        const int labelWidth = content / 4, startWidth = content / 4;
-        const int comboX = margin + labelWidth, startX = margin + content - startWidth;
-        const int half = (content - gap) / 2, third = (content - 2 * gap) / 3;
         const auto move = [&](HWND child, int x, int y, int w, int h) {
             ::SendMessageW(child, WM_SETFONT, reinterpret_cast<WPARAM>(font), FALSE);
             ::SetWindowPos(child, nullptr, x, y, w, h, SWP_NOACTIVATE | SWP_NOZORDER);
         };
-        move(m_directionLabel, margin, margin, labelWidth - gap, row);
-        move(m_direction, comboX, margin + dip(3), startX - comboX - gap, dip(140));
-        ::SendMessageW(m_direction, CB_SETDROPPEDWIDTH, (std::max)(dip(142), startX - comboX - gap), 0);
-        move(m_start, startX, margin, startWidth, row);
-        move(m_autoLeft, margin, autoRow, half, row);
-        move(m_autoButton, margin + half + gap, autoRow, half, row);
-        move(m_copy, margin, footer, third, row);
-        move(m_edit, margin + third + gap, footer, third, row);
-        move(m_close, margin + 2 * (third + gap), footer, third, row);
-        move(m_virtualCursorButton, margin, statusY, content, cursorRow);
-        move(m_status, margin, statusY + cursorRow, content, 2 * line);
+        const int segment = (content - gap) * 30 / 100;
+        move(m_direction, margin, margin, segment, row);
+        move(m_horizontal, margin + segment + dip(2), margin, segment, row);
+        move(m_virtualCursorButton, margin + 2 * segment + gap, margin, content - 2 * segment - gap, row);
+        move(m_status, margin, statusY, content, 2 * line);
+        const int step = content / 6, size = (std::min)(step - dip(2), row);
+        int x = margin;
+        if (Horizontal()) { move(m_autoLeft, x, footer, size, row); x += step; }
+        move(m_autoButton, x, footer, size, row);
+        move(m_edit, x + step, footer, size, row);
+        x = client.right - margin - size;
+        move(m_copy, x, footer, size, row);
+        if (m_context.saveBitmapToFile) { x -= step; move(m_save, x, footer, size, row); }
+        move(m_close, x - step, footer, size, row);
         if (m_font) ::DeleteObject(m_font);
         m_font = font == ::GetStockObject(DEFAULT_GUI_FONT) ? nullptr : font;
         m_previewPixels.resize(size_t(preview.right - preview.left) * (preview.bottom - preview.top));
@@ -324,41 +311,60 @@ private:
             }
             break;
         }
+        case WM_DRAWITEM: {
+            using namespace nskry;
+            const auto& item = *reinterpret_cast<DRAWITEMSTRUCT*>(lp);
+            EditorIcon icon{};
+            switch (item.CtlID) {
+            case kAutoLeftButton: icon = m_autoDirection < 0 ? EditorIcon::Pause : EditorIcon::AutoLeft; break;
+            case kAutoButton: icon = m_autoDirection > 0 ? EditorIcon::Pause :
+                Horizontal() ? EditorIcon::AutoRight : EditorIcon::AutoDown; break;
+            case kCopyButton: icon = EditorIcon::Check; break;
+            case kSaveButton: icon = EditorIcon::Save; break;
+            case kCancelButton: icon = EditorIcon::Close; break;
+            case kEditButton: icon = EditorIcon::Edit; break;
+            default: return FALSE;
+            }
+            DrawToolbarButton(item, icon, plugin_ui::Colors(m_theme), item.CtlID == kCopyButton);
+            return TRUE;
+        }
         case WM_LBUTTONDOWN:
             if (m_virtualCursor && PinPreviewPoint({GET_X_LPARAM(lp), GET_Y_LPARAM(lp)})) {
                 ::SetFocus(m_panel);
                 return 0;
             }
-            break;
+            return ::SendMessageW(m_panel, WM_NCLBUTTONDOWN, HTCAPTION, ::GetMessagePos());
         case DM_GETDEFID:
-            return m_timerRunning ? 0 : MAKELONG(kStartButton, DC_HASDEFID);
+            return MAKELONG(kCopyButton, DC_HASDEFID);
         case WM_TIMER:
-            if (m_timerRunning && wp == kCaptureTimer)
+            if (!m_exporting && m_timerRunning && wp == kCaptureTimer)
                 Tick();
             return 0;
         case WM_COMMAND:
             switch (LOWORD(wp)) {
-            case kStartButton:
-                if (!m_captureLocked) BeginCapture(true);
-                return 0;
             case kDirection:
-                if (HIWORD(wp) == CBN_SELCHANGE) PauseForAdjustment();
+            case kHorizontal:
+                if (!m_captureLocked && HIWORD(wp) == BN_CLICKED && ::IsWindowEnabled(::GetDlgItem(m_panel, LOWORD(wp))))
+                    BeginCapture(LOWORD(wp) == kHorizontal ? ScrollAxis::Horizontal : ScrollAxis::Vertical);
                 return 0;
             case kVirtualCursorButton:
                 if (!m_captureLocked) {
                     SetVirtualCursor();
-                    PauseForAdjustment();
+                    ::PostMessageW(m_panel, kFocusSource, 0, 0);
                 }
                 return 0;
             case kAutoButton: if (m_timerRunning) ToggleAuto(1); return 0;
             case kAutoLeftButton: if (m_timerRunning && Horizontal()) ToggleAuto(-1); return 0;
-            case kCopyButton: if (m_timerRunning) CopyAndFinish(); return 0;
+            case kSaveButton: if (m_timerRunning && m_context.saveBitmapToFile) Export(true); return 0;
+            case IDOK:
+            case kCopyButton: if (m_timerRunning) Export(false); return 0;
             case kEditButton: if (m_timerRunning) Edit(); return 0;
             case kCancelButton:
             case IDCANCEL: Finish(); return 0;
             }
             break;
         case WM_ERASEBKGND: return nskry::plugin_ui::Background(m_panel, wp, m_theme);
+        case WM_CTLCOLORLISTBOX: return nskry::plugin_ui::ControlColors(wp, m_theme, true);
         case WM_CTLCOLORSTATIC: return nskry::plugin_ui::ControlColors(wp, m_theme);
         case WM_PAINT: PaintPanel(); return 0;
         case WM_CLOSE: Finish(); return 0;
@@ -372,7 +378,7 @@ private:
         HBRUSH dim = ::CreateSolidBrush(RGB(0, 0, 0)); if (dim) { ::FillRect(dc, &client, dim); ::DeleteObject(dim); }
         RECT clear = m_context.capturedRegion; ::OffsetRect(&clear, -m_virtual.left, -m_virtual.top);
         HBRUSH key = ::CreateSolidBrush(RGB(255, 0, 255)); if (key) { ::FillRect(dc, &clear, key); ::DeleteObject(key); }
-        HBRUSH border = ::CreateSolidBrush(RGB(0, 174, 255));
+        HBRUSH border = ::CreateSolidBrush(nskry::plugin_ui::Colors(m_theme).accent);
         RECT top{ clear.left - 2, clear.top - 2, clear.right + 2, clear.top };
         RECT bottom{ clear.left - 2, clear.bottom, clear.right + 2, clear.bottom + 2 };
         RECT left{ clear.left - 2, clear.top, clear.left, clear.bottom };
@@ -389,44 +395,16 @@ private:
         const RECT preview = m_preview;
         m_drawnPreview = {};
         const auto colors = nskry::plugin_ui::Colors(m_theme);
-        ::FillRect(dc, &preview, nskry::plugin_ui::Brush(dc, colors.panel));
-        ::FrameRect(dc, &preview, nskry::plugin_ui::Brush(dc, colors.border));
+        const auto background = nskry::desktop_style::HighContrast() ? colors.panel :
+            GetRValue(colors.window) < 128 ? RGB(23,23,23) : RGB(235,235,235);
+        ::FillRect(dc, &preview, nskry::plugin_ui::Brush(dc, background));
         if (ValidFrame(m_stitched, kMaxStitchedBytes) && preview.right > preview.left && preview.bottom > preview.top) {
-            const int aw = preview.right - preview.left, ah = preview.bottom - preview.top;
-            int width = OutputWidth(), height = OutputHeight();
-            const double scale = (std::min)(static_cast<double>(aw) / width, static_cast<double>(ah) / height);
-            const int dw = (std::max)(1, static_cast<int>(width * scale));
-            const int dh = (std::max)(1, static_cast<int>(height * scale));
-            if (Horizontal() && size_t(dw) * dh > m_previewPixels.size()) {
+            if (!PaintStitchedPreview(dc, preview, m_stitched, m_axis, m_previewPixels, m_drawnPreview)) {
                 ::EndPaint(m_panel, &paint);
                 return;
             }
-            const unsigned int *pixels = m_stitched.pixels.data();
-            if (Horizontal()) {
-                // Sample directly into the small preview instead of allocating
-                // a full second copy of a potentially very wide result.
-                for (int y = 0; y < dh; ++y) {
-                    const size_t sourceY = size_t(y) * height / dh;
-                    for (int x = 0; x < dw; ++x) {
-                        const size_t sourceX = size_t(x) * width / dw;
-                        m_previewPixels[size_t(y) * dw + x] = pixels[sourceX * height + sourceY];
-                    }
-                }
-                pixels = m_previewPixels.data();
-                width = dw;
-                height = dh;
-            }
-            BITMAPINFO bmi{};
-            bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-            bmi.bmiHeader.biWidth = width;
-            bmi.bmiHeader.biHeight = -height;
-            bmi.bmiHeader.biPlanes = 1;
-            bmi.bmiHeader.biBitCount = 32;
-            bmi.bmiHeader.biCompression = BI_RGB;
-            ::SetStretchBltMode(dc, HALFTONE);
-            const int x = preview.left + (aw - dw) / 2, y = preview.top + (ah - dh) / 2;
-            m_drawnPreview = {x, y, x + dw, y + dh};
-            ::StretchDIBits(dc, x, y, dw, dh, 0, 0, width, height, pixels, &bmi, DIB_RGB_COLORS, SRCCOPY);
+            const int x = m_drawnPreview.left, y = m_drawnPreview.top;
+            const int dw = m_drawnPreview.right - x, dh = m_drawnPreview.bottom - y;
             if (m_virtualCursor) {
                 POINT target = m_input.Offset(m_axis, m_fixed);
                 if (Horizontal()) target.x += m_position;
@@ -453,16 +431,14 @@ private:
     bool CaptureFrame(Frame &frame, ScrollAxis axis) {
         const bool hide = PanelOverlapsCapture();
         if (hide) { ::ShowWindow(m_panel, SW_HIDE); ::Sleep(15); }
-        const bool captured = CaptureScreenRegion(m_context.capturedRegion, frame);
+        const bool captured = m_sampler.CaptureScreen(m_context.capturedRegion, axis, frame);
         if (hide) ::ShowWindow(m_panel, SW_SHOWNOACTIVATE);
-        if (captured && axis == ScrollAxis::Horizontal)
-            frame = OrientFrame(std::move(frame), axis);
         return captured;
     }
 
     const wchar_t* VirtualCursorHint() const noexcept {
-        return Text(L"Scroll over the preview. Click to aim.",
-                    L"在预览上滚动。点击预览可指定滚动位置。");
+        return Text(L"Scroll on preview · Click to aim",
+                    L"在预览上滚动，点击定位光标");
     }
 
     void SetVirtualCursor() {
@@ -476,10 +452,10 @@ private:
             SetStatus(Text(L"Move the preview outside the selection to use the virtual cursor.",
                            L"请将预览移出选区，再启用虚拟光标。"));
         } else if (m_virtualCursor) {
-            SetStatus(VirtualCursorHint());
+            SetStatus(VirtualCursorHint(), true);
         } else {
-            SetStatus(m_timerRunning ? Text(L"Scroll inside the selection.", L"在选区内滚动。")
-                                      : Text(L"Choose a direction, then start.", L"选择方向后开始。"));
+            SetStatus(Horizontal() ? Text(L"Scroll left or right in the selection", L"在选区内左右滚动")
+                                   : Text(L"Scroll up or down in the selection", L"在选区内上下滚动"), true);
         }
         ::InvalidateRect(m_panel, &m_preview, FALSE);
     }
@@ -501,7 +477,7 @@ private:
             return true;
         }
         m_input.Pin(offset);
-        SetStatus(VirtualCursorHint());
+        SetStatus(VirtualCursorHint(), true);
         ::InvalidateRect(m_panel, &m_preview, FALSE);
         return true;
     }
@@ -530,53 +506,23 @@ private:
         SetAutoDirection(0);
         m_waitingForSettle = false;
         m_noProgressCount = 0;
-        SetStatus(VirtualCursorHint());
+        SetStatus(VirtualCursorHint(), true);
     }
 
     void LockCapture() {
         if (m_captureLocked) return;
         m_captureLocked = true;
-        ::EnableWindow(m_direction, FALSE);
+        // Keep the chosen direction highlighted even after the axis locks.
+        ::EnableWindow(Horizontal() ? m_direction : m_horizontal, FALSE);
         ::EnableWindow(m_virtualCursorButton, FALSE);
-        ::ShowWindow(m_start, SW_HIDE);
     }
 
-    void PauseForAdjustment() {
-        if (m_captureLocked) return;
-        StopSampling();
-        SetAutoDirection(0);
-        for (const auto button : {m_copy, m_edit, m_autoLeft, m_autoButton})
-            ::EnableWindow(button, FALSE);
-        ::ShowWindow(m_start, SW_SHOWNOACTIVATE);
-        SetStatus(Text(L"Select Start to use these options.", L"点击「开始」后按当前选项采集。"));
-    }
-
-    void BeginCapture(bool lock) {
-        if (m_timerRunning) {
-            if (lock) LockCapture();
-            return;
-        }
-        const auto item = ::SendMessageW(m_direction, CB_GETCURSEL, 0, 0);
-        if (item == CB_ERR)
-            return;
-        const auto axis = static_cast<ScrollAxis>(::SendMessageW(m_direction, CB_GETITEMDATA, item, 0));
-        // Horizontal sampling can briefly hold both orientations of the new frame.
-        if (axis == ScrollAxis::Horizontal &&
-            m_stitched.pixels.size() > kMaxWorkingBytes / (5 * sizeof(unsigned int))) {
-            ::ShowWindow(m_start, SW_SHOWNOACTIVATE);
-            SetStatus(Text(L"Select vertical or use a smaller region for horizontal capture.",
-                           L"请选择竖向，或缩小选区后使用横向。"));
-            return;
-        }
-        if (!::SetTimer(m_panel, kCaptureTimer, kCaptureIntervalMs, nullptr)) {
-            ::ShowWindow(m_start, SW_SHOWNOACTIVATE);
-            SetStatus(Text(L"Could not start capture. Try Start again.", L"无法开始采集，请重试。"));
-            return;
-        }
+    bool BeginCapture(ScrollAxis axis) {
+        if (m_timerRunning && m_axis == axis) return true;
+        if (!m_timerRunning && !::SetTimer(m_panel, kCaptureTimer, kCaptureIntervalMs, nullptr))
+            return false;
         m_timerRunning = true;
-
-        // The user may have scrolled while choosing the axis. Establish the
-        // live baseline at Start, keeping the original selection as fallback.
+        // Before the first stitch an axis change simply establishes a fresh baseline.
         Frame fresh;
         if (CaptureFrame(fresh, axis))
             m_last = std::move(fresh);
@@ -584,35 +530,27 @@ private:
             m_last = m_axis == axis ? m_stitched : OrientFrame(std::move(m_stitched), ScrollAxis::Horizontal);
         m_axis = axis;
         m_stitched = m_last;
-        m_probe = m_last;
+        m_probe = {};
         m_rejectedAtRest = m_waitingForSettle = false;
         m_stableSamples = m_noProgressCount = 0;
 
-        if (lock) LockCapture();
-        else ::ShowWindow(m_start, SW_HIDE);
-        ::EnableWindow(m_copy, TRUE);
-        ::EnableWindow(m_edit, TRUE);
-        ::EnableWindow(m_autoButton, TRUE);
-        ::ShowWindow(m_autoButton, SW_SHOWNOACTIVATE);
-        ::SetWindowTextW(m_close, Text(L"Close", L"关闭"));
+        StyleAxis(m_direction, m_horizontal, axis, m_theme);
+        if (!LayoutPanel(::GetDpiForWindow(m_panel))) return false;
         ::ShowWindow(m_autoLeft, Horizontal() ? SW_SHOWNOACTIVATE : SW_HIDE);
         ::EnableWindow(m_autoLeft, Horizontal());
         SetAutoDirection(0);
-        const auto hint = m_virtualCursor ? VirtualCursorHint() :
-            Horizontal() ? Text(L"Scroll horizontally to begin.", L"左右滚动即可开始。") :
-                           Text(L"Scroll vertically to begin.", L"上下滚动即可开始。");
-        SetStatus(hint);
-        ::InvalidateRect(m_panel, nullptr, FALSE);
+        SetVirtualCursor();
         ::PostMessageW(m_panel, kFocusSource, 0, 0);
+        return true;
     }
 
-    void SetStatus(const wchar_t* detail) {
-        std::wstring status;
-        if (m_haveAlignment) {
-            status = std::to_wstring(OutputWidth()) + L" × " + std::to_wstring(OutputHeight()) + L" px";
-            if (detail && *detail) status += L"\n";
+    void SetStatus(const wchar_t* detail, bool showSize = false) {
+        // Alignment errors get both lines. Routine prompts share the space with the live dimensions.
+        std::wstring status = detail ? detail : L"";
+        if (showSize || status.empty()) {
+            if (!status.empty()) status += L"\n";
+            status += std::to_wstring(OutputWidth()) + L" × " + std::to_wstring(OutputHeight()) + L" px";
         }
-        if (detail) status += detail;
         if (status != m_displayStatus) {
             m_displayStatus = std::move(status);
             ::SetWindowTextW(m_status, m_displayStatus.c_str());
@@ -620,7 +558,7 @@ private:
     }
 
     void UpdateCaptureStatus() {
-        SetStatus(m_autoDirection ? Text(L"Auto-scrolling", L"自动滚动中") : m_virtualCursor ? VirtualCursorHint() : nullptr);
+        SetStatus(m_autoDirection ? Text(L"Auto-scrolling", L"自动滚动中") : m_virtualCursor ? VirtualCursorHint() : nullptr, true);
         ::InvalidateRect(m_panel, nullptr, FALSE);
     }
 
@@ -629,7 +567,7 @@ private:
     bool CommitFrame(Frame&& next, int maximumAdvance) {
         Alignment alignment = FindAlignment(m_last, next, maximumAdvance, m_haveAlignment ? &m_fixed : nullptr);
         if (!alignment.shift && alignment.issue != Alignment::Issue::LayoutChanged &&
-            !SameFrame(m_last, m_probe) && !SameFrame(m_probe, next)) {
+            !m_probe.pixels.empty() && !SameFrame(m_probe, next)) {
             const auto bridge = BridgeAlignment(m_last, m_probe, next, maximumAdvance,
                                                 m_haveAlignment ? &m_fixed : nullptr);
             const auto trial = PlaceFrame(m_position, bridge.shift, next.height, m_stitched.height);
@@ -685,7 +623,9 @@ private:
         m_haveAlignment = true;
         LockCapture();
         m_position = placement.top + placement.prepend;
-        m_last = std::move(next); m_probe = m_last;
+        m_sampler.Recycle(std::move(m_last));
+        m_sampler.Recycle(std::move(m_probe));
+        m_last = std::move(next); m_probe = {};
         m_noProgressCount = 0; m_autoStepAdvanced = true; UpdateCaptureStatus();
         return true;
     }
@@ -700,16 +640,32 @@ private:
             }
         }
         Frame next;
+        struct RecycleGuard {
+            ScrollFrameSampler& sampler;
+            Frame& frame;
+            ~RecycleGuard() { if (!frame.pixels.empty()) sampler.Recycle(std::move(frame)); }
+        } recycleNext{m_sampler, next};
         if (!CaptureFrame(next, m_axis))
             return;
         const int advanceLimit = (std::max)(24, m_last.height * 70 / 100);
-        if (!SameFrame(m_probe, next)) {
+        // The last accepted frame is also the probe until an unaligned frame
+        // needs to be retained for bridging or a retry after settling.
+        if (!m_probe.pixels.empty() && SameFrame(m_last, next)) {
+            // Returning to the last accepted position ends the failed attempt.
+            m_sampler.Recycle(std::move(m_probe));
+            m_probe = {};
+            m_rejectedAtRest = false;
+            m_stableSamples = 0;
+            if (m_haveAlignment) UpdateCaptureStatus();
+            else SetVirtualCursor();
+        } else if (!SameFrame(m_probe.pixels.empty() ? m_last : m_probe, next)) {
             m_rejectedAtRest = false;
             // Do not defer all work until scrolling stops.  Small deltas are
             // appended as they arrive. A live step may cover up to 70% of the
             // viewport, which handles ordinary wheel and trackpad gestures;
             // movements beyond the searchable overlap remain safely rejected.
             if (!CommitFrame(std::move(next), advanceLimit)) {
+                m_sampler.Recycle(std::move(m_probe));
                 m_probe = std::move(next);
                 SetStatus(m_alignmentHint);
             }
@@ -719,8 +675,7 @@ private:
         if (m_rejectedAtRest && !m_waitingForSettle) return;
         if (++m_stableSamples < 2) return;
         m_stableSamples = 0;
-        if (SameFrame(m_last, next)) {
-            m_probe = std::move(next);
+        if (m_probe.pixels.empty()) {
             if (m_waitingForSettle) {
                 m_waitingForSettle = false; m_lastAutoScroll = ::GetTickCount64();
                 if (!m_autoStepAdvanced && ++m_noProgressCount >= 2) {
@@ -733,6 +688,7 @@ private:
         // The resting frame is always checked too, so the last short movement
         // is not lost even if it happened just before the user released input.
         if (!CommitFrame(std::move(next), advanceLimit)) {
+            m_sampler.Recycle(std::move(m_probe));
             m_probe = std::move(next); m_waitingForSettle = false; m_rejectedAtRest = true;
             SetAutoDirection(0);
             SetStatus(m_alignmentHint);
@@ -741,12 +697,17 @@ private:
         m_waitingForSettle = false; m_lastAutoScroll = ::GetTickCount64(); m_noProgressCount = 0;
     }
 
-    void SetAutoDirection(int direction) noexcept {
+    void SetAutoDirection(int direction) {
         m_autoDirection = direction;
-        if (m_autoButton)
-            ::SetWindowTextW(m_autoButton, direction > 0 ? Text(L"Pause", L"暂停") : (Horizontal() ? Text(L"Auto scroll right", L"自动向右") : Text(L"Auto scroll down", L"自动向下")));
-        if (m_autoLeft)
-            ::SetWindowTextW(m_autoLeft, direction < 0 ? Text(L"Pause", L"暂停") : Text(L"Auto scroll left", L"自动向左"));
+        const auto update = [&](HWND button, const wchar_t* label) {
+            if (!button) return;
+            ::SetWindowTextW(button, label);
+            m_hints.SetText(button, label);
+            ::InvalidateRect(button, nullptr, FALSE);
+        };
+        const auto pause = Text(L"Pause", L"暂停");
+        update(m_autoButton, direction > 0 ? pause : Horizontal() ? Text(L"Auto scroll right", L"自动向右") : Text(L"Auto scroll down", L"自动向下"));
+        update(m_autoLeft, direction < 0 ? pause : Text(L"Auto scroll left", L"自动向左"));
     }
 
     void ToggleAuto(int direction) {
@@ -759,16 +720,25 @@ private:
         ::PostMessageW(m_panel, kFocusSource, 0, 0);
     }
 
-    void CopyAndFinish() {
-        if (m_finished) return;
-        if (!m_context.copyBitmapToClipboard) { SetStatus(Text(L"Clipboard service is unavailable", L"剪贴板暂不可用。")); return; }
+    void Export(bool save) {
+        if (m_finished || m_exporting) return;
+        if (!save && !m_context.copyBitmapToClipboard) { SetStatus(Text(L"Clipboard service is unavailable", L"剪贴板暂不可用。")); return; }
         HBITMAP bitmap = MakeBitmap(m_stitched, m_axis);
         if (!bitmap) { SetStatus(Text(L"Could not create the final bitmap", L"无法生成结果图片。")); return; }
-        int32_t copied = 0;
-        try { copied = m_context.copyBitmapToClipboard(bitmap); }
-        catch (...) { ::DeleteObject(bitmap); throw; }
+        int32_t done = 0;
+        m_exporting = true;
+        try {
+            if (save) SetAutoDirection(0);
+            done = save ? m_context.saveBitmapToFile(m_panel, bitmap, m_context.sourceHwnd)
+                        : m_context.copyBitmapToClipboard(bitmap);
+        } catch (...) { ::DeleteObject(bitmap); throw; }
+        m_exporting = false;
         ::DeleteObject(bitmap);
-        if (!copied) { SetStatus(Text(L"Could not copy the image to the clipboard", L"无法复制到剪贴板，请重试。")); return; }
+        if (!done) {
+            SetStatus(save ? Text(L"Not saved. Continue scrolling or retry.", L"未保存，可继续滚动或重新保存。")
+                           : Text(L"Could not copy the image to the clipboard", L"无法复制到剪贴板，请重试。"));
+            return;
+        }
         Finish();
     }
 
@@ -793,7 +763,7 @@ private:
     }
 
     void Abort(const wchar_t* message) noexcept {
-        SetAutoDirection(0);
+        m_autoDirection = 0;
         if (m_status && message) ::SetWindowTextW(m_status, message);
         Finish();
     }
@@ -809,6 +779,7 @@ private:
 
     CaptureContext m_context;
     ScrollInput m_input;
+    ScrollFrameSampler m_sampler;
     Frame m_last, m_probe, m_stitched;
     std::vector<unsigned int> m_previewPixels;
     RECT m_virtual{};
@@ -816,10 +787,12 @@ private:
     const NskryUiTheme m_theme;
     RECT m_preview{}, m_drawnPreview{};
     HFONT m_font{};
-    HWND m_close{}, m_directionLabel{}, m_virtualCursorButton{};
-    HWND m_panel{}, m_overlay{}, m_direction{}, m_start{}, m_autoLeft{}, m_autoButton{}, m_copy{}, m_edit{}, m_status{};
+    HWND m_close{}, m_horizontal{}, m_virtualCursorButton{};
+    HWND m_panel{}, m_overlay{}, m_direction{}, m_save{}, m_autoLeft{}, m_autoButton{}, m_copy{}, m_edit{}, m_status{};
     ScrollAxis m_axis = ScrollAxis::Vertical;
     int m_autoDirection = 0;
+    nskry::ToolbarHint m_hints{[] { return nskry::plugin_ui::Colors(nskry::plugin_ui::preferences.theme); }};
+    bool m_exporting = false;
     bool m_captureLocked = false;
     bool m_finished = false, m_waitingForSettle = false, m_autoStepAdvanced = false, m_timerRunning = false;
     bool m_panelExcludedFromCapture = false, m_virtualCursor = false;
@@ -853,18 +826,28 @@ extern "C" NSKRY_API int32_t NSKRY_CALL nskry_plugin_show_settings_v1(HWND owner
                 ::SetDlgItemTextW(dialog, IDC_SCROLL_VIRTUAL_CURSOR, text(L"Use virtual cursor", L"启用虚拟光标"));
                 ::SetDlgItemTextW(dialog, IDOK, text(L"Save", L"保存"));
                 ::SetDlgItemTextW(dialog, IDCANCEL, text(L"Cancel", L"取消"));
-                for (const auto label : {text(L"Vertical", L"竖向"), text(L"Horizontal", L"横向")})
-                    ::SendDlgItemMessageW(dialog, IDC_SCROLL_DIRECTION, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(label));
+                ::SetDlgItemTextW(dialog, IDC_SCROLL_DIRECTION, text(L"Vertical", L"竖向"));
+                ::SetDlgItemTextW(dialog, IDC_SCROLL_HORIZONTAL, text(L"Horizontal", L"横向"));
                 const auto options = LoadScrollPreferences();
-                ::SendDlgItemMessageW(dialog, IDC_SCROLL_DIRECTION, CB_SETCURSEL, options.axis == ScrollAxis::Horizontal, 0);
+                StyleAxis(::GetDlgItem(dialog, IDC_SCROLL_DIRECTION), ::GetDlgItem(dialog, IDC_SCROLL_HORIZONTAL),
+                          options.axis, nskry::plugin_ui::preferences.theme);
                 ::CheckDlgButton(dialog, IDC_SCROLL_VIRTUAL_CURSOR, options.virtualCursor ? BST_CHECKED : BST_UNCHECKED);
-                nskry::desktop_style::StyleButtons(dialog, nskry::plugin_ui::preferences.theme, IDOK);
+                nskry::native_controls::StyleWindow(dialog, nskry::plugin_ui::preferences.theme, IDOK);
                 return TRUE;
             }
+            const auto theme = nskry::plugin_ui::preferences.theme;
+            if (message == WM_ERASEBKGND) return nskry::plugin_ui::Background(dialog, wp, theme);
+            if (message == WM_CTLCOLORDLG || message == WM_CTLCOLORSTATIC || message == WM_CTLCOLORLISTBOX)
+                return nskry::plugin_ui::ControlColors(wp, theme, message == WM_CTLCOLORLISTBOX);
             if (message != WM_COMMAND) return FALSE;
             switch (LOWORD(wp)) {
+            case IDC_SCROLL_DIRECTION:
+            case IDC_SCROLL_HORIZONTAL:
+                StyleAxis(::GetDlgItem(dialog, IDC_SCROLL_DIRECTION), ::GetDlgItem(dialog, IDC_SCROLL_HORIZONTAL),
+                          LOWORD(wp) == IDC_SCROLL_HORIZONTAL ? ScrollAxis::Horizontal : ScrollAxis::Vertical, theme);
+                return TRUE;
             case IDOK: {
-                const auto axis = ::SendDlgItemMessageW(dialog, IDC_SCROLL_DIRECTION, CB_GETCURSEL, 0, 0) == 1
+                const auto axis = ::IsDlgButtonChecked(dialog, IDC_SCROLL_HORIZONTAL) == BST_CHECKED
                     ? ScrollAxis::Horizontal : ScrollAxis::Vertical;
                 if (!SaveScrollPreferences({axis, ::IsDlgButtonChecked(dialog, IDC_SCROLL_VIRTUAL_CURSOR) == BST_CHECKED})) {
                     ::MessageBoxW(dialog, text(L"Could not save the defaults.", L"无法保存默认参数。"),

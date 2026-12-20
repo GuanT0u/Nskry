@@ -20,16 +20,16 @@ void SetCaption(const Button& button, const wchar_t* text) {
 HotkeyRecording::HotkeyRecording(BeginCapture begin, EndCapture end, SetStatus status)
     : m_begin(std::move(begin)), m_end(std::move(end)), m_status(std::move(status)) {}
 
-void HotkeyRecording::Bind(const Button& button, const TextBox& edit, input::Kind kind, bool chinese) {
+void HotkeyRecording::Bind(const Button& button, const TextBox& edit, input::Kind kind, bool chinese, bool showValue) {
     const auto weak = weak_from_this();
-    button.Click([weak, edit, kind, chinese](const auto& sender, const auto&) {
+    button.Click([weak, edit, kind, chinese, showValue](const auto& sender, const auto&) {
         const auto self = weak.lock();
         if (!self) return;
         if (self->Active()) { self->Stop(); return; }
         if (!self->m_begin()) return;
         auto control = sender.template as<Button>();
         control.Focus(FocusState::Programmatic);
-        self->m_capture.emplace(Capture{control, edit, kind, chinese, {}});
+        self->m_capture.emplace(Capture{control, edit, kind, chinese, {}, showValue});
         SetCaption(control, chinese ? L"取消录制" : L"Cancel recording");
     });
     button.LostFocus([weak](const auto& sender, const auto&) {
@@ -101,7 +101,10 @@ void HotkeyRecording::Save(const std::wstring& text) {
 void HotkeyRecording::Clear() {
     if (!m_capture) return;
     auto previous = std::exchange(m_capture, std::nullopt);
-    SetCaption(previous->button, previous->chinese ? L"录制" : L"Record");
+    if (previous->showValue) {
+        const auto value = previous->edit.Text();
+        SetCaption(previous->button, value.empty() ? (previous->chinese ? L"未设置" : L"Not set") : value.c_str());
+    } else SetCaption(previous->button, previous->chinese ? L"录制" : L"Record");
     m_status(L"");
 }
 

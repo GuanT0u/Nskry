@@ -76,7 +76,8 @@ void MonitorVisibilityController::Evaluate() {
     const HWND sourceRoot = GetAncestor(m_source, GA_ROOT);
     const bool focused = foreground && (GetAncestor(foreground, GA_ROOT) == sourceRoot ||
                                         GetAncestor(foreground, GA_ROOTOWNER) == sourceRoot);
-    const auto state = DecideMonitorVisibility(MonitorHideEnabled(m_global, m_override), focused,
+    if (!focused) m_observedSourceUnfocused = true;
+    const auto state = DecideMonitorVisibility(m_observedSourceUnfocused && MonitorHideEnabled(m_global, m_override), focused,
                                                IsIconic(m_pip) != FALSE, m_protected && m_protected());
     if (state.sourceHidden != m_hidden || state.processingPaused != m_paused) {
         m_hidden = state.sourceHidden; m_paused = state.processingPaused;

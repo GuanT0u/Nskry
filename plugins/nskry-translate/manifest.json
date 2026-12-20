@@ -9,7 +9,7 @@
   "description": "On-demand English/Chinese translation: offline, configured OpenAI/LibreTranslate, or optional free online. Online text upload requires confirmation; no OCR plugin dependency.",
   "runtime": {"entry":"nskry-translate.dll","architecture":"x64","api_version":2,"load_policy":"on_demand"},
   "capabilities": ["toolbar_action", "post_capture"],
-  "extensions": {"ocr_layout_client": 1, "settings_ui": 1, "text_translation": 1, "image_recognition_client": 1, "capture_actions": 1},
+  "extensions": {"image_preview": 1, "ocr_layout_client": 1, "settings_ui": 1, "text_translation": 1, "image_recognition_client": 1, "capture_actions": 1},
   "capture_actions": [{"id":"in-place","label":"Translate in place","label_zh_cn":"原位翻译","show_in_toolbar":false}],
   "shortcuts": [
     {"id":"launch","label":"Translate a selected region","scope":"capture","default":"","general_jump":true},

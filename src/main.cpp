@@ -1,4 +1,7 @@
 #include "pch.h"
+#include "ui/desktop_dialog_style.h"
+#include "ui/toolbar_menu.h"
+#include <shellscalingapi.h>
 #include "ui/ui_preferences.h"
 #include "ui/resources/resource.h"
 #include "interop/window_enumerator.h"
@@ -18,6 +21,7 @@
 #include "core/plugin_update_manager.h"
 #include "core/plugin_registry.h"
 #include "core/settings_manager.h"
+#include "core/screenshot_filename.h"
 #include "core/settings_service.h"
 #include "core/settings_companion.h"
 #include "core/settings_endpoint.h"
@@ -43,16 +47,11 @@ namespace Gdiplus { using std::min; using std::max; }
 // ============================================================================
 
 static HWND                                      g_mainHwnd = nullptr;
-static std::shared_ptr<nskry::D3DDevice>         g_device;
-// UI-thread-owned; retain after first use because loaded API2 plugins may
-// keep borrowed device pointers until shutdown. No GPU work for metadata/UI.
-static void EnsureGraphicsDevice() {
-    if (!g_device)
-        g_device = std::make_shared<nskry::D3DDevice>();
-}
+static nskry::HostGraphics g_graphics;
 static std::unique_ptr<nskry::CaptureSession>    g_capture;
 static std::unique_ptr<nskry::PipWindow>         g_pip;
 static std::unique_ptr<nskry::MonitorVisibilityController> g_monitorVisibility;
+static HWND g_monitorSource{};
 static WPARAM g_monitorGeneration = 0;
 static std::unique_ptr<nskry::SelectionWindow>   g_selectionWindow;
 static std::unique_ptr<nskry::SettingsWindow>    g_settingsWindow;
@@ -72,6 +71,7 @@ static ULONG_PTR g_gdiplusToken = 0;
 // ============================================================================
 
 static constexpr UINT WM_CLEANUP     = WM_APP + 1;
+static constexpr UINT_PTR kPipIdleTimer = 0x504950;
 static constexpr UINT WM_USER_TRAY   = WM_USER + 1;
 static constexpr UINT WM_SETTINGS_CLOSED = WM_APP + 42;
 static constexpr UINT WM_LONG_IMAGE_EDITOR_CLOSED = WM_APP + 43;
@@ -95,7 +95,7 @@ static void ShowSettings();
 static void ShowNativeSettings(std::optional<std::wstring_view> pluginSelection = std::nullopt);
 static void OnSelectionComplete(nskry::SelectionAction action, nskry::SelectionResult result, HWND foreground);
 static void StartPiP(HWND targetHwnd, nskry::CropRegion crop, RECT screenRegion, nskry::AnnotationEngine engine = {});
-static void CleanupPip();
+static void CleanupPip(bool allowReopen = false);
 static int32_t CopyBitmapToClipboard(HBITMAP hbmp);
 static void OpenBitmapEditor(HBITMAP hbmp, int width, int height);
 static void ShowPluginNotification(const wchar_t* message, int durationMs);
@@ -103,7 +103,10 @@ static void NotifyPinClosed(nskry::PinWindow* pin);
 static void ExecuteImagePlugin(const std::wstring& pluginId, HBITMAP bitmap, int width, int height,
                                RECT sourceRegion, HWND sourceHwnd);
 static nskry::ImageActions GetEnabledImageActions();
-static bool SaveBitmapToFile(HBITMAP hbmp, int w, int h, HWND owner = nullptr);
+static bool SaveBitmapToFile(HBITMAP hbmp, int w, int h, HWND owner = nullptr, HWND source = nullptr);
+static int32_t SavePluginBitmap(HWND owner, HBITMAP bitmap, HWND source) {
+    return SaveBitmapToFile(bitmap, 0, 0, owner, source);
+}
 static int  GetPngEncoderClsid(CLSID* pClsid);
 static bool RunPluginPackageCli(int& exitCode);
 static bool SetRunAtStartup(bool enabled);
@@ -147,6 +150,7 @@ static LRESULT CALLBACK StartupHintWndProc(HWND hwnd, UINT message, WPARAM wp, L
         const auto* create = reinterpret_cast<const CREATESTRUCTW*>(lp);
         ::SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(create->lpCreateParams));
     }
+    if (auto result = nskry::PaintDesktopDialog(hwnd, message, wp)) return result;
     auto* state = reinterpret_cast<StartupHintState*>(::GetWindowLongPtrW(hwnd, GWLP_USERDATA));
     switch (message) {
     case WM_CREATE: {
@@ -154,11 +158,11 @@ static LRESULT CALLBACK StartupHintWndProc(HWND hwnd, UINT message, WPARAM wp, L
         HWND text = ::CreateWindowExW(0, L"STATIC", state ? state->text.c_str() : L"", WS_CHILD | WS_VISIBLE,
             20, 18, 390, 92, hwnd, nullptr, nullptr, nullptr);
         if (text) ::SendMessageW(text, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
-        state->checkbox = ::CreateWindowExW(0, L"BUTTON", L"Do not show this message again", WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX,
+        state->checkbox = ::CreateWindowExW(0, L"BUTTON", nskry::UiText(L"Do not show this message again", L"不再显示此提示"), WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX,
             20, 118, 260, 24, hwnd, reinterpret_cast<HMENU>(1), nullptr, nullptr);
-        HWND ok = ::CreateWindowExW(0, L"BUTTON", L"OK", WS_CHILD | WS_VISIBLE | BS_DEFPUSHBUTTON,
+        HWND ok = ::CreateWindowExW(0, L"BUTTON", nskry::UiText(L"OK", L"确定"), WS_CHILD | WS_VISIBLE | BS_DEFPUSHBUTTON,
             330, 152, 78, 28, hwnd, reinterpret_cast<HMENU>(IDOK), nullptr, nullptr);
-        nskry::desktop_style::StyleButtons(hwnd, nskry::DesktopUiPreferences().theme, IDOK);
+        nskry::StyleDesktopDialog(hwnd);
         if (state->checkbox) ::SendMessageW(state->checkbox, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
         if (ok) ::SendMessageW(ok, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
         return 0;
@@ -187,7 +191,7 @@ static bool ShowStartupHint(const std::wstring& text) {
         ::RegisterClassExW(&wc);
     });
     StartupHintState state{ text };
-    HWND dialog = ::CreateWindowExW(WS_EX_DLGMODALFRAME, L"NskryStartupHint", L"Nscry is ready",
+    HWND dialog = ::CreateWindowExW(WS_EX_DLGMODALFRAME, L"NskryStartupHint", nskry::UiText(L"Nscry is ready", L"Nscry 已就绪"),
         WS_CAPTION | WS_SYSMENU | WS_POPUP | WS_VISIBLE, CW_USEDEFAULT, CW_USEDEFAULT, 430, 225,
         nullptr, nullptr, ::GetModuleHandleW(nullptr), &state);
     if (!dialog) return false;
@@ -277,16 +281,15 @@ int WINAPI wWinMain(
     hostCtx.structSize = sizeof(hostCtx);
     hostCtx.apiVersion = NSKRY_PLUGIN_API_VERSION;
     hostCtx.mainHwnd = g_mainHwnd;
-    hostCtx.d3dDevice = g_device ? g_device->Device() : nullptr;
-    hostCtx.d3dContext = g_device ? g_device->Context() : nullptr;
     hostCtx.showNotification = ShowPluginNotification;
     hostCtx.copyBitmapToClipboard = CopyBitmapToClipboard;
     hostCtx.openBitmapEditor = OpenBitmapEditor;
+    hostCtx.saveBitmapToFile = SavePluginBitmap;
     nskry::PluginRegistry pluginRegistry;
     nskry::PluginManager::Instance().SetGraphicsProvider([](NskryHostContext &context) {
-        EnsureGraphicsDevice();
-        context.d3dDevice = g_device->Device();
-        context.d3dContext = g_device->Context();
+        auto& device = g_graphics.BorrowForPlugin();
+        context.d3dDevice = device.Device();
+        context.d3dContext = device.Context();
     });
     nskry::PluginManager::Instance().SetCaptureService(nskry::RegionCaptureService());
     nskry::PluginManager::Instance().SetCaptureServiceV2(nskry::RegionCaptureServiceV2());
@@ -320,7 +323,12 @@ int WINAPI wWinMain(
                 ShowPluginNotification(L"Source-focus hiding has limited event support. Polling may be used; capture recycling requires source-destruction tracking.", 4500);
         }
         bool effectsReady = true;
-        if (g_pip) effectsReady = g_pip->SetVisualSettings(next.visuals);
+        if (g_pip) {
+            effectsReady = g_pip->SetVisualSettings(next.visuals);
+            g_pip->SetHoverFade(next.capture);
+            g_pip->SetSourceNavigation(g_monitorSource, next.capture.pipReturnOnDoubleClick);
+        }
+        for (auto& pin : g_pins) pin->SetHoverFade(next.capture);
         for (auto& pin : g_pins) effectsReady = pin->SetVisualSettings(next.visuals) && effectsReady;
         if (!effectsReady) ShowPluginNotification(L"Some optional window effects are unavailable; image content is unchanged.", 3500);
         if (next.theme != previous.theme || next.language != previous.language) {
@@ -508,7 +516,7 @@ int WINAPI wWinMain(
     g_settingsServices = nullptr;
     nskry::HotkeyManager::Instance().Shutdown();
     nskry::CommandRegistry::Instance().Clear();
-    g_device.reset();
+    g_graphics.PluginsStopped();
     Gdiplus::GdiplusShutdown(g_gdiplusToken);
 
     if (replacement.Pending()) {
@@ -596,8 +604,23 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     case WM_CLEANUP:
         if (wp && wp != g_monitorGeneration) return 0;
-        CleanupPip();
+        CleanupPip(true);
         return 0;
+    case WM_TIMER:
+        if (wp == kPipIdleTimer) {
+            ::KillTimer(hwnd, kPipIdleTimer);
+            const auto idle = g_graphics.ExpireIdle();
+            if (idle.remainingMs && !::SetTimer(hwnd, kPipIdleTimer, idle.remainingMs, nullptr))
+                g_graphics.DropIdle();
+            if (idle.released) {
+                // Return unused process heap pages once per expired PiP burst.
+                // No periodic trimming and no eviction of active working sets.
+                HEAP_OPTIMIZE_RESOURCES_INFORMATION info{HEAP_OPTIMIZE_RESOURCES_CURRENT_VERSION, 0};
+                ::HeapSetInformation(::GetProcessHeap(), HeapOptimizeResources, &info, sizeof(info));
+            }
+            return 0;
+        }
+        break;
     case WM_SETTINGS_CLOSED:
         g_settingsWindow.reset();
         if (std::exchange(g_previewAfterNativeClose, false) && g_openSettingsPreview)
@@ -645,26 +668,21 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 pt = {GET_X_LPARAM(wp), GET_Y_LPARAM(wp)};
             else
                 ::GetCursorPos(&pt);
-            HMENU hMenu = ::CreatePopupMenu();
-            if (!hMenu)
-                return 0;
+            UINT dpi = 96, dpiY = 96;
+            ::GetDpiForMonitor(::MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST), MDT_EFFECTIVE_DPI, &dpi, &dpiY);
+            nskry::ToolbarMenu menu(dpi);
             const auto label = [](std::wstring text, const wchar_t* command) {
                 const auto &shortcut = nskry::SettingsManager::Instance().GetHotkey(command);
                 if (!shortcut.empty())
                     text += L"\t" + shortcut;
                 return text;
             };
-            const auto captureLabel = label(nskry::UiText(L"Capture", L"截图"), L"core.capture");
-            const auto exitLabel = label(nskry::UiText(L"Quit", L"退出"), L"core.exit");
-            ::InsertMenuW(hMenu, 0, MF_BYPOSITION | MF_STRING, 1001, captureLabel.c_str());
-            const auto settingsLabel = label(nskry::UiText(L"Settings…", L"设置…"), L"core.settings");
-            ::InsertMenuW(hMenu, 1, MF_BYPOSITION | MF_STRING, 1003, settingsLabel.c_str());
-            ::InsertMenuW(hMenu, 2, MF_BYPOSITION | MF_SEPARATOR, 0, nullptr);
-            ::InsertMenuW(hMenu, 3, MF_BYPOSITION | MF_STRING, 1002, exitLabel.c_str());
-            ::SetMenuDefaultItem(hMenu, 1001, FALSE);
+            menu.Add(1001, label(nskry::UiText(L"Capture", L"截图"), L"core.capture"));
+            menu.Add(1003, label(nskry::UiText(L"Settings…", L"设置…"), L"core.settings"));
+            menu.Separator();
+            menu.Add(1002, label(nskry::UiText(L"Quit", L"退出"), L"core.exit"));
             ::SetForegroundWindow(hwnd);
-            int cmd = ::TrackPopupMenu(hMenu, TPM_RETURNCMD | TPM_NONOTIFY, pt.x, pt.y, 0, hwnd, nullptr);
-            ::DestroyMenu(hMenu);
+            const auto cmd = menu.ShowAtScreen(hwnd, {pt.x, pt.y, pt.x + 1, pt.y + 1}, 1001);
             ::PostMessageW(hwnd, WM_NULL, 0, 0);
             if (cmd == 1001) nskry::CommandRegistry::Instance().Execute(L"core.capture");
             if (cmd == 1003) nskry::CommandRegistry::Instance().Execute(L"core.settings");
@@ -693,11 +711,19 @@ static void ShowNativeSettings(std::optional<std::wstring_view> pluginSelection)
     g_settingsWindow->Show(g_mainHwnd, pluginSelection);
 }
 
-static void CleanupPip() {
+static void CleanupPip(bool allowReopen) {
     ++g_monitorGeneration; // Invalidate queued notifications from an older monitor.
+    auto device = allowReopen && g_pip ? g_graphics.Current() : nullptr;
     g_monitorVisibility.reset();
     g_capture.reset();
     g_pip.reset();
+    if (!allowReopen) {
+        ::KillTimer(g_mainHwnd, kPipIdleTimer);
+        g_graphics.DropIdle();
+    } else if (g_graphics.Park(std::move(device)) &&
+               !::SetTimer(g_mainHwnd, kPipIdleTimer, nskry::HostGraphics::ReopenMs, nullptr)) {
+        g_graphics.DropIdle();
+    }
 }
 
 static void OpenBitmapEditor(HBITMAP hbmp, int width, int height) {
@@ -712,13 +738,6 @@ static void OpenBitmapEditor(HBITMAP hbmp, int width, int height) {
         return;
     }
     g_longImageEditor = std::make_unique<nskry::LongImageCropWindow>(hbmp, width, height,
-        [](HBITMAP cropped, int croppedWidth, int croppedHeight) {
-            auto pin = std::make_unique<nskry::PinWindow>(cropped, croppedWidth, croppedHeight,
-                                                          NotifyPinClosed, GetEnabledImageActions(), RECT{}, OpenBitmapEditor);
-            pin->SetVisualSettings(nskry::SettingsManager::Instance().GetUserSettings().visuals);
-            if (pin->ShowInEditMode(true)) g_pins.push_back(std::move(pin));
-            else ShowPluginNotification(L"The annotation window could not be created.", 3500);
-        },
         []() { ::PostMessageW(g_mainHwnd, WM_LONG_IMAGE_EDITOR_CLOSED, 0, 0); },
         GetEnabledImageActions(),
         [](HWND, HBITMAP bitmap, int, int) { return CopyBitmapToClipboard(bitmap) != 0; },
@@ -740,14 +759,13 @@ static NskryHostContext SelectionPluginContext(const nskry::SelectionResult &res
     context.structSize = sizeof(context);
     context.apiVersion = NSKRY_PLUGIN_API_VERSION;
     context.mainHwnd = g_mainHwnd;
-    context.d3dDevice = g_device ? g_device->Device() : nullptr;
-    context.d3dContext = g_device ? g_device->Context() : nullptr;
     context.capturedBitmap = result.bitmap.get();
     context.capturedRegion = result.screenRegion;
     context.sourceHwnd = result.targetHwnd;
     context.showNotification = ShowPluginNotification;
     context.copyBitmapToClipboard = CopyBitmapToClipboard;
     context.openBitmapEditor = OpenBitmapEditor;
+    context.saveBitmapToFile = SavePluginBitmap;
     context.screenSelection = 1;
     context.selectionReturnHwnd = foreground;
     return context;
@@ -805,7 +823,7 @@ static void OnSelectionComplete(nskry::SelectionAction action, nskry::SelectionR
 
     case nskry::SelectionAction::Save:
         if (result.bitmap) {
-            SaveBitmapToFile(result.bitmap.get(), result.bitmapWidth, result.bitmapHeight);
+            SaveBitmapToFile(result.bitmap.get(), result.bitmapWidth, result.bitmapHeight, nullptr, result.targetHwnd);
         }
         break;
 
@@ -820,6 +838,7 @@ static void OnSelectionComplete(nskry::SelectionAction action, nskry::SelectionR
                 GetEnabledImageActions(), result.screenRegion, OpenBitmapEditor, std::move(result.annotationEngine));
             result.bitmap.release(); // PinWindow now owns the bitmap.
             pin->SetVisualSettings(nskry::SettingsManager::Instance().GetUserSettings().visuals);
+            pin->SetHoverFade(nskry::SettingsManager::Instance().Capture());
             if (pin->Show()) g_pins.push_back(std::move(pin));
             else ShowPluginNotification(L"The pin window could not be created.", 3500);
         }
@@ -853,14 +872,13 @@ static void ExecuteImagePlugin(const std::wstring& pluginId, HBITMAP bitmap, int
     context.structSize = sizeof(context);
     context.apiVersion = NSKRY_PLUGIN_API_VERSION;
     context.mainHwnd = g_mainHwnd;
-    context.d3dDevice = g_device ? g_device->Device() : nullptr;
-    context.d3dContext = g_device ? g_device->Context() : nullptr;
     context.capturedBitmap = bitmap;
     context.capturedRegion = sourceRegion;
     context.sourceHwnd = sourceHwnd;
     context.showNotification = ShowPluginNotification;
     context.copyBitmapToClipboard = CopyBitmapToClipboard;
     context.openBitmapEditor = OpenBitmapEditor;
+    context.saveBitmapToFile = SavePluginBitmap;
     if (!nskry::PluginManager::Instance().ExecutePlugin(pluginId, context))
         ShowPluginNotification(L"The image action could not be loaded or did not complete successfully.", 3500);
 }
@@ -871,6 +889,14 @@ static nskry::ImageActions GetEnabledImageActions() {
         nskry::ImageAction action;
         action.id = plugin.id;
         action.label = plugin.label;
+        action.icon = plugin.icon;
+        if (plugin.preview) action.preview = [id = plugin.id](NskryHostContext& context) {
+            context.mainHwnd = g_mainHwnd;
+            context.showNotification = ShowPluginNotification;
+            if (nskry::PluginManager::Instance().PreviewImage(id, context)) return true;
+            ShowPluginNotification(nskry::UiText(L"Could not start the floating image action.", L"无法在浮窗中开始图片操作。"), 3500);
+            return false;
+        };
         action.invoke = [id = plugin.id](HBITMAP bitmap, int width, int height, RECT region, HWND sourceHwnd) {
             ExecuteImagePlugin(id, bitmap, width, height, region, sourceHwnd);
         };
@@ -884,13 +910,15 @@ static nskry::ImageActions GetEnabledImageActions() {
 // ============================================================================
 
 static void StartPiP(HWND targetHwnd, nskry::CropRegion crop, RECT screenRegion, nskry::AnnotationEngine engine) {
-    CleanupPip();
+    CleanupPip(true);
     const WPARAM generation = g_monitorGeneration;
+    g_monitorSource = targetHwnd;
 
     try {
-        EnsureGraphicsDevice();
+        ::KillTimer(g_mainHwnd, kPipIdleTimer);
+        auto device = g_graphics.Acquire();
         g_pip = std::make_unique<nskry::PipWindow>(
-            g_device,
+            device,
             static_cast<UINT>(crop.width),
             static_cast<UINT>(crop.height),
             [generation]() { ::PostMessageW(g_mainHwnd, WM_CLEANUP, generation, 0); },
@@ -898,7 +926,7 @@ static void StartPiP(HWND targetHwnd, nskry::CropRegion crop, RECT screenRegion,
             GetEnabledImageActions(), screenRegion, OpenBitmapEditor);
 
         g_capture = std::make_unique<nskry::CaptureSession>(
-            g_device, targetHwnd, crop);
+            device, targetHwnd, crop);
 
         g_capture->SetFrameCallback(
             [](ID3D11Texture2D* tex, UINT w, UINT h) {
@@ -909,12 +937,16 @@ static void StartPiP(HWND targetHwnd, nskry::CropRegion crop, RECT screenRegion,
         // RenderFrame skips invisible windows. Show the monitor before the
         // first frame can arrive, including for sources that rarely repaint.
         g_pip->SetCaptureStatus(nskry::UiText(L"Waiting for the source window…", L"正在等待来源窗口的画面…"), true);
+        const auto& capturePreferences = nskry::SettingsManager::Instance().Capture();
+        g_pip->PositionAtScreenCorner(capturePreferences.pipCorner, screenRegion);
+        g_pip->SetSourceNavigation(targetHwnd, capturePreferences.pipReturnOnDoubleClick);
+        g_pip->SetHoverFade(capturePreferences);
         g_pip->Show();
         g_pip->SetVisualSettings(nskry::SettingsManager::Instance().GetUserSettings().visuals);
         g_capture->Start();
         g_monitorVisibility = std::make_unique<nskry::MonitorVisibilityController>(targetHwnd, g_pip->Hwnd(),
             [] { return g_pip && g_pip->IsProtectedInteraction(); },
-            [targetHwnd, crop, generation, explainedHide = false](bool hidden, bool paused, bool release) mutable {
+            [targetHwnd, crop, generation, device, explainedHide = false](bool hidden, bool paused, bool release) mutable {
                 if (!g_pip) return;
                 if (release) { g_capture.reset(); return; }
                 // A resumed session can publish a frame immediately as well.
@@ -926,7 +958,7 @@ static void StartPiP(HWND targetHwnd, nskry::CropRegion crop, RECT screenRegion,
                 if (!paused && !g_capture) {
                     g_pip->SetCaptureStatus(nskry::UiText(L"Waiting for a fresh live frame...", L"正在等待画面更新…"), true);
                     try {
-                        auto capture = std::make_unique<nskry::CaptureSession>(g_device, targetHwnd, crop);
+                        auto capture = std::make_unique<nskry::CaptureSession>(device, targetHwnd, crop);
                         capture->SetFrameCallback([](ID3D11Texture2D* tex, UINT w, UINT h) {
                             if (g_pip) g_pip->RenderFrame(tex, w, h);
                         });
@@ -1063,9 +1095,22 @@ static int GetPngEncoderClsid(CLSID* pClsid) {
     return -1;
 }
 
-static bool SaveBitmapToFile(HBITMAP hbmp, int /*w*/, int /*h*/, HWND owner) {
-    // Show save dialog
-    wchar_t szFile[MAX_PATH] = L"screenshot.png";
+static bool SaveBitmapToFile(HBITMAP hbmp, int /*w*/, int /*h*/, HWND owner, HWND source) {
+    std::wstring application = L"Nscry";
+    DWORD processId{};
+    if (source) ::GetWindowThreadProcessId(source, &processId);
+    if (processId) {
+        if (const HANDLE process = ::OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, processId)) {
+            wchar_t path[MAX_PATH]{};
+            DWORD length = ARRAYSIZE(path);
+            if (::QueryFullProcessImageNameW(process, 0, path, &length))
+                application = std::filesystem::path(path).stem().wstring();
+            ::CloseHandle(process);
+        }
+    }
+    wchar_t szFile[MAX_PATH]{};
+    wcscpy_s(szFile, nskry::ScreenshotFilename(nskry::SettingsManager::Instance().Capture().filenameTemplate,
+        application).c_str());
 
     OPENFILENAMEW ofn{};
     ofn.lStructSize  = sizeof(ofn);

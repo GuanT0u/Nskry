@@ -139,13 +139,6 @@ struct SettingsApp : ApplicationT<SettingsApp, Markup::IXamlMetadataProvider> {
             });
         m_pages.emplace(m_recording,
             [weak](std::wstring id) {
-                if (const auto self = weak.get(); self && !self->Busy() && !self->m_recording->Active()) {
-                    self->m_jumpTo = std::move(id);
-                    self->Navigate(Hotkeys);
-                    self->FocusShortcut();
-                }
-            },
-            [weak](std::wstring id) {
                 if (const auto self = weak.get(); self && !self->Busy()) self->OpenPluginManager(std::move(id));
             });
         m_connection.Connect(std::move(pipe), [weak](Value response) {
@@ -240,7 +233,6 @@ private:
             m_pages->SetHotkeys(result, Fields());
             if (m_page == Hotkeys) {
                 Render();
-                FocusShortcut();
             }
         } else if (request == Request::ListInstalledPlugins) {
             m_pages->SetPlugins(result);
@@ -277,10 +269,6 @@ private:
             const auto message = error ? String(*error, L"message") : L"";
             m_status.Text(message.empty() ? Tr(L"Unable to complete the request.", L"无法完成此操作。") : message.c_str());
         }
-    }
-
-    void FocusShortcut() {
-        if (m_pages->FocusShortcut(m_jumpTo)) m_jumpTo.clear();
     }
 
     void Apply() {
@@ -437,7 +425,6 @@ private:
     std::shared_ptr<HotkeyRecording> m_recording;
     std::optional<SettingsPages> m_pages;
     Value m_settings;
-    std::wstring m_jumpTo;
     SettingsPage m_page{General};
     bool m_chinese{}, m_closing{}, m_allowClose{}, m_dialogOpen{};
     bool m_applying{}, m_closeAfterApply{}, m_reloadAvailable{};

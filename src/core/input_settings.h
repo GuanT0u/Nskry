@@ -23,6 +23,7 @@ struct ShortcutDefinition {
     bool official = false, generalJump = false;
     bool pluginCommand = false; // Optional commands v1; not a capture/launch route.
     std::wstring captureAction; // Empty routes a capture shortcut to primary execute.
+    bool loadForCommand = false;
 };
 inline const ShortcutDefinition ShapeConstraintShortcut{
     ShapeConstraintId, L"Hold to constrain annotation shapes (Shift, Ctrl or Alt)", L"Shift", {}, {}, input::Kind::Hold};
@@ -57,6 +58,13 @@ inline const wchar_t* ShortcutLabelZh(std::wstring_view id) {
         {ShapeConstraintId, L"按住以绘制标准形状（Shift、Ctrl 或 Alt）"},
         {L"core.editor.zoom", L"编辑器缩放"}, {L"core.editor.pan_x", L"编辑器水平平移"},
         {L"core.editor.pan_y", L"编辑器垂直平移"},
+        {L"plugin.nskry-ocr.launch", L"框选识别文字"}, {L"plugin.nskry-scroll.launch", L"框选滚动截图"},
+        {L"plugin.nskry-qr.launch", L"框选二维码并打开链接"},
+        {L"plugin.nskry-editor.launch", L"框选后进入扩展编辑器"},
+        {L"plugin.nskry-editor.recent", L"打开最近编辑"},
+        {L"plugin.nskry-editor.restore", L"恢复上一次编辑"},
+        {L"plugin.nskry-record.launch", L"框选录屏"}, {L"plugin.nskry-record.stop", L"停止并保存录屏"},
+        {L"plugin.nskry-record.pause_resume", L"暂停或继续录屏"}, {L"plugin.nskry-translate.launch", L"框选翻译"},
         {L"plugin.nskry-translate.in-place", L"原位翻译"},
     };
     const auto match = std::find_if(std::begin(labels), std::end(labels),

@@ -173,7 +173,7 @@ NskryPluginInfo info{sizeof(info),
                      L"Nscry Team",
                      L"On-demand MP4/GIF region recording with optional window follow and MP4 application or output audio.",
                      nullptr,
-                     NSKRY_CAP_TOOLBAR_ACTION,
+                     NSKRY_CAP_TOOLBAR_ACTION | NSKRY_CAP_NO_HOST_D3D,
                      {}};
 constexpr UINT Poll = 1;
 constexpr UINT PreviewPoll = 2;
@@ -463,6 +463,9 @@ void LayoutControl() {
         return;
     layoutMode = mode;
     layoutBounds = bounds;
+    // Keep the primary action visible as the toolbar changes between setup, recording and trim.
+    const int primary = preferencesOnly ? 11 : setup ? 1 : showTrim ? 5 : 2;
+    nskry::native_controls::StyleWindow(window, nskry::plugin_ui::preferences.theme, primary, 3);
     SetWindowPos(window, HWND_TOPMOST, bounds.left, bounds.top, bounds.right - bounds.left, bounds.bottom - bounds.top,
                  SWP_NOACTIVATE);
     RECT client{};
@@ -758,6 +761,7 @@ LRESULT CALLBACK Procedure(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
         Update();
         return 0;
+    case WM_CTLCOLORLISTBOX: return nskry::plugin_ui::ControlColors(wp, nskry::plugin_ui::preferences.theme, true);
     case WM_CTLCOLORSTATIC:
     case WM_CTLCOLOREDIT:
         return nskry::plugin_ui::ControlColors(wp, nskry::plugin_ui::preferences.theme, msg == WM_CTLCOLOREDIT);
@@ -1093,7 +1097,7 @@ bool ShowControl(RECT region) {
     pendingExport = -1;
     LayoutControl();
     closePromptActive = false;
-    nskry::desktop_style::StyleButtons(window, nskry::plugin_ui::preferences.theme, 2, 3);
+    nskry::plugin_ui::UseMessageFont(window);
     nskry::plugin_ui::AttachTabNavigation(window);
     ShowWindow(window, SW_SHOWNOACTIVATE);
     if (!SetTimer(window, Poll, 250, nullptr)) {

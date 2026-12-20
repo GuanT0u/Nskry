@@ -34,11 +34,16 @@ inline int Luma(unsigned int pixel) {
 }
 
 inline bool SameFrame(const Frame &left, const Frame &right) {
-    return left.width == right.width && left.height == right.height &&
-           left.pixels.size() == right.pixels.size() &&
-           (left.pixels == right.pixels ||
-            std::equal(left.pixels.begin(), left.pixels.end(), right.pixels.begin(),
-                       [](unsigned a, unsigned b) { return ((a ^ b) & 0xffffffu) == 0; }));
+    if (left.width != right.width || left.height != right.height ||
+        left.pixels.size() != right.pixels.size())
+        return false;
+    const size_t n = left.pixels.size();
+    const unsigned *a = left.pixels.data(), *b = right.pixels.data();
+    for (size_t i = 0; i < n; ++i) {
+        if ((a[i] ^ b[i]) & 0xffffffu)
+            return false;
+    }
+    return true;
 }
 
 inline int PixelError(unsigned a, unsigned b) {
